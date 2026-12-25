@@ -1,0 +1,676 @@
+import argparse
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QAbstractTableModel,
+    QStandardPaths,
+    Qt,
+    QTimer,
+    QUrl,
+)
+from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
+    QFormLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QSpinBox,
+    QSplitter,
+    QStyledItemDelegate,
+    QTableView,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from yayd.backend import InspectWorker
+from yayd.domain import QUALITIES, Download, Settings, writable_destination, youtube_url
+from yayd.queue import Queue
+from yayd.storage import Store
+
+STYLE = """
+QMainWindow, QDialog { background: #141b27; color: #e4eaf3; }
+QWidget { font-family: "Segoe UI"; font-size: 12px; }
+QLabel, QCheckBox { color: #d4dcea; }
+QLabel#heading { font-size: 26px; font-weight: 700; color: #ffffff; }
+QLabel#subtitle { color: #91a1b8; font-size: 13px; }
+QPushButton { background: #27354a; color: #e4eaf3; border: 1px solid #3a4b63;
+  border-radius: 5px; padding: 8px 14px; }
+QPushButton:hover { background: #354963; }
+QPushButton:disabled { color: #718096; background: #1b2535; }
+QPushButton#primary { background: #277acb; border-color: #3999ef; font-weight: 600; }
+QLineEdit, QComboBox, QSpinBox { background: #1c2738; color: #e4eaf3;
+  border: 1px solid #3a4b63; border-radius: 4px; padding: 7px; }
+QComboBox QAbstractItemView { background: #1c2738; color: #e4eaf3; }
+QTableView { background: #192334; alternate-background-color: #1c283a;
+  color: #dce5f2; gridline-color: #2c3b50; border: 1px solid #2c3b50;
+  selection-background-color: #244e77; selection-color: #ffffff; }
+QHeaderView::section { background: #223047; color: #9fb2cc;
+  padding: 9px; border: 0; border-right: 1px solid #34455e; font-weight: 600; }
+QTableCornerButton::section { background: #223047; border: 0; }
+QProgressBar { background: #243249; border: 0; border-radius: 3px;
+  color: #ffffff; text-align: center; min-height: 18px; }
+QProgressBar::chunk { background: #328cdc; border-radius: 3px; }
+QStatusBar { color: #aab9cd; background: #192334; }
+"""
+
+
+def quality_combo(height=1080):
+    combo = QComboBox()
+    for label, value in QUALITIES:
+        combo.addItem(label, value)
+    combo.setCurrentIndex(max(0, combo.findData(height)))
+    return combo
+
+
+def bytes_text(value):
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if value < 1024 or unit == "GiB":
+            return f"{value:.1f} {unit}"
+        value /= 1024
+
+
+def eta_text(value):
+    if value is None:
+        return "-"
+    seconds = max(0, int(value))
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:d}:{minutes:02d}:{seconds:02d}"
+
+
+class DestinationField(QWidget):
+    def __init__(self, destination, parent=None):
+        super().__init__(parent)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.input = QLineEdit(destination)
+        self.input.setPlaceholderText(r"C:\Downloads or \\server\share\Videos")
+        browse = QPushButton("Browse...")
+        browse.clicked.connect(self.browse)
+        layout.addWidget(self.input)
+        layout.addWidget(browse)
+
+    def browse(self):
+        path = QFileDialog.getExistingDirectory(self, "Download destination", self.input.text())
+        if path:
+            self.input.setText(path)
+
+    def value(self):
+        return writable_destination(self.input.text())
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, settings, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Global defaults")
+        self.resize(620, 260)
+        form = QFormLayout(self)
+        self.destination = DestinationField(settings.destination)
+        self.quality = quality_combo(settings.height)
+        self.concurrent = QSpinBox()
+        self.concurrent.setRange(1, 8)
+        self.concurrent.setValue(settings.concurrent)
+        form.addRow("Default destination", self.destination)
+        form.addRow("Maximum quality", self.quality)
+        form.addRow("Concurrent downloads", self.concurrent)
+        note = QLabel(
+            "Defaults apply to new items only. Existing downloads retain their settings.\n"
+            "Best video + audio are merged into MKV. Lower quality is used if needed."
+        )
+        note.setWordWrap(True)
+        form.addRow(note)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.save)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        self.value = None
+
+    def save(self):
+        try:
+            self.value = Settings(
+                self.destination.value(),
+                self.quality.currentData(),
+                self.concurrent.value(),
+            )
+            self.accept()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Invalid settings", str(exc))
+
+
+class AddDialog(QDialog):
+    def __init__(self, settings, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Add video or playlist")
+        self.resize(1000, 650)
+        self.items = []
+        self.entries = []
+        self.worker = None
+        self.defaults = settings
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.url = QLineEdit()
+        self.url.setPlaceholderText("https://www.youtube.com/watch?v=... or /playlist?list=...")
+        self.destination = DestinationField(settings.destination)
+        self.quality = quality_combo(settings.height)
+        form.addRow("YouTube URL", self.url)
+        form.addRow("Download destination", self.destination)
+        form.addRow("Default maximum quality", self.quality)
+        layout.addLayout(form)
+        row = QHBoxLayout()
+        self.fetch = QPushButton("Fetch videos")
+        self.fetch.setObjectName("primary")
+        self.fetch.clicked.connect(self.inspect)
+        self.message = QLabel("Fetch first, then select the videos you want to download.")
+        self.message.setWordWrap(True)
+        row.addWidget(self.fetch)
+        row.addWidget(self.message, 1)
+        layout.addLayout(row)
+        self.busy = QProgressBar()
+        self.busy.setRange(0, 0)
+        self.busy.hide()
+        layout.addWidget(self.busy)
+        selection = QHBoxLayout()
+        select_all = QPushButton("Select all")
+        select_none = QPushButton("Select none")
+        apply = QPushButton("Apply quality to selected")
+        select_all.clicked.connect(lambda: self.select(True))
+        select_none.clicked.connect(lambda: self.select(False))
+        apply.clicked.connect(self.apply_quality)
+        selection.addWidget(select_all)
+        selection.addWidget(select_none)
+        selection.addWidget(apply)
+        selection.addStretch()
+        layout.addLayout(selection)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(
+            ["Download", "Video title", "Available", "Max. quality"]
+        )
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table.setColumnWidth(0, 90)
+        self.table.setColumnWidth(2, 200)
+        self.table.setColumnWidth(3, 180)
+        self.table.setAlternatingRowColors(True)
+        layout.addWidget(self.table)
+        note = QLabel(
+            "Playlist qualities are resolved when each download starts; unavailable entries are "
+            "disabled when identified. Selection only downloads checked videos.\n"
+            "Only download content you own or have permission to download."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Add to queue")
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self.buttons.accepted.connect(self.add)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+
+    def inspect(self):
+        try:
+            url = youtube_url(self.url.text())
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid URL", str(exc))
+            return
+        self.entries = []
+        self.table.setRowCount(0)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self.fetch.setEnabled(False)
+        self.url.setEnabled(False)
+        self.busy.show()
+        self.message.setText("Reading YouTube metadata. Large playlists may take a little while...")
+        self.worker = InspectWorker(url, self)
+        self.worker.result.connect(self.populate)
+        self.worker.failed.connect(self.failed)
+        self.worker.finished.connect(self.inspected)
+        self.worker.start()
+
+    def inspected(self):
+        self.fetch.setEnabled(True)
+        self.url.setEnabled(True)
+        self.busy.hide()
+        self.worker.deleteLater()
+        self.worker = None
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.entries))
+
+    def failed(self, message):
+        self.message.setText("Could not fetch this URL. Check the link and try again.")
+        QMessageBox.warning(self, "YouTube error", message)
+
+    def populate(self, result):
+        self.entries = result["entries"]
+        self.table.setRowCount(len(self.entries))
+        for row, entry in enumerate(self.entries):
+            check = QTableWidgetItem()
+            check.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            check.setCheckState(
+                Qt.CheckState.Unchecked if entry["unavailable"] else Qt.CheckState.Checked
+            )
+            if entry["unavailable"]:
+                check.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.table.setItem(row, 0, check)
+            title = QTableWidgetItem(entry["title"])
+            title.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            title.setToolTip(entry["url"])
+            self.table.setItem(row, 1, title)
+            available = (
+                ", ".join(f"{height}p" for height in entry["available"])
+                if entry["available"]
+                else "Resolved at download"
+            )
+            if entry["unavailable"]:
+                available = "Unavailable"
+            cell = QTableWidgetItem(available)
+            cell.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+            self.table.setItem(row, 2, cell)
+            combo = quality_combo(self.quality.currentData())
+            combo.setEnabled(not entry["unavailable"])
+            self.table.setCellWidget(row, 3, combo)
+        self.message.setText(f"{result['title']} - {len(self.entries)} videos found")
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(True)
+
+    def select(self, selected):
+        for row, entry in enumerate(self.entries):
+            if not entry["unavailable"]:
+                self.table.item(row, 0).setCheckState(
+                    Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked
+                )
+
+    def apply_quality(self):
+        for row in range(len(self.entries)):
+            if self.table.item(row, 0).checkState() == Qt.CheckState.Checked:
+                combo = self.table.cellWidget(row, 3)
+                combo.setCurrentIndex(combo.findData(self.quality.currentData()))
+
+    def add(self):
+        if self.worker and self.worker.isRunning():
+            return
+        try:
+            destination = self.destination.value()
+            self.items = [
+                Download(
+                    entry["title"],
+                    entry["url"],
+                    destination,
+                    self.table.cellWidget(row, 3).currentData(),
+                )
+                for row, entry in enumerate(self.entries)
+                if self.table.item(row, 0).checkState() == Qt.CheckState.Checked
+                and not entry["unavailable"]
+            ]
+            if not self.items:
+                raise ValueError("Select at least one video.")
+            self.accept()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot add downloads", str(exc))
+
+    def reject(self):
+        if self.worker and self.worker.isRunning():
+            self.message.setText("Please wait for the metadata request to finish before closing.")
+            return
+        super().reject()
+
+    def closeEvent(self, event):
+        if self.worker and self.worker.isRunning():
+            event.ignore()
+            self.reject()
+        else:
+            super().closeEvent(event)
+
+
+class DownloadModel(QAbstractTableModel):
+    HEADERS = [
+        "Video title",
+        "Status",
+        "Progress",
+        "Speed",
+        "ETA",
+        "Max. quality",
+        "Actual quality",
+        "Created at",
+        "Download destination",
+    ]
+
+    def __init__(self, queue):
+        super().__init__()
+        self.queue = queue
+        self.visible = list(queue.items)
+        self.filter = "All"
+        self.search = ""
+
+    def refresh(self):
+        visible = [
+            item
+            for item in self.queue.items
+            if (self.filter == "All" or item.status == self.filter)
+            and self.search.lower() in item.title.lower()
+        ]
+        if [item.id for item in visible] != [item.id for item in self.visible]:
+            self.beginResetModel()
+            self.visible = visible
+            self.endResetModel()
+        elif visible:
+            self.dataChanged.emit(
+                self.index(0, 0), self.index(len(visible) - 1, len(self.HEADERS) - 1)
+            )
+
+    def rowCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self.visible)
+
+    def columnCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.DisplayRole and orientation == Qt.Orientation.Horizontal:
+            return self.HEADERS[section]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        item = self.visible[index.row()]
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return item.error or (
+                f"Click title to open {item.url}\n{item.filename or item.destination}"
+            )
+        if role == Qt.ItemDataRole.ForegroundRole and index.column() == 1:
+            return QColor(
+                {
+                    "Completed": "#5cdba7",
+                    "Failed": "#ff8383",
+                    "Downloading": "#62b5ff",
+                    "Paused": "#e8bd6f",
+                }.get(item.status, "#aab9cd")
+            )
+        if role != Qt.ItemDataRole.DisplayRole:
+            return None
+        return [
+            item.title,
+            item.status,
+            item.percent,
+            f"{bytes_text(item.speed)}/s" if item.speed else "-",
+            eta_text(item.eta),
+            dict((value, label) for label, value in QUALITIES)[item.height],
+            item.actual_quality or "-",
+            datetime.fromisoformat(item.created).astimezone().strftime("%Y-%m-%d %H:%M"),
+            item.destination,
+        ][index.column()]
+
+
+class ProgressDelegate(QStyledItemDelegate):
+    def paint(self, painter, option, index):
+        rect = option.rect.adjusted(6, 8, -6, -8)
+        percent = min(100, max(0, index.data() or 0))
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#263a52"))
+        painter.drawRoundedRect(rect, 3, 3)
+        filled = rect.adjusted(0, 0, -int(rect.width() * (1 - percent / 100)), 0)
+        painter.setBrush(QColor("#328cdc"))
+        painter.drawRoundedRect(filled, 3, 3)
+        painter.setPen(QColor("#ffffff"))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, f"{percent:.1f}%")
+        painter.restore()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, store):
+        super().__init__()
+        self.setWindowTitle("Yet Another YouTube Downloader")
+        self.resize(1440, 800)
+        settings, items = store.load()
+        self.queue = Queue(store, settings, items, self)
+        self.queue.storage_error.connect(self.storage_error)
+        self.pending_close = False
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(22, 20, 22, 14)
+        heading = QLabel("Yet Another YouTube Downloader")
+        heading.setObjectName("heading")
+        layout.addWidget(heading)
+        subtitle = QLabel("Your videos. Your quality. Your download queue.")
+        subtitle.setObjectName("subtitle")
+        layout.addWidget(subtitle)
+        toolbar = QHBoxLayout()
+        for label, callback in [
+            ("+ Add link", self.add_link),
+            ("Resume / Retry", lambda: self.queue.resume(self.selected_ids())),
+            ("Pause", lambda: self.queue.pause(self.selected_ids())),
+            ("Cancel", lambda: self.queue.pause(self.selected_ids(), cancel=True)),
+            ("Remove", self.remove),
+            ("Item settings", self.item_settings),
+            ("Open folder", self.open_folder),
+            ("Global settings", self.settings),
+        ]:
+            button = QPushButton(label)
+            if label == "+ Add link":
+                button.setObjectName("primary")
+            button.clicked.connect(callback)
+            toolbar.addWidget(button)
+        toolbar.addStretch()
+        layout.addLayout(toolbar)
+        filters = QHBoxLayout()
+        self.filter = QComboBox()
+        self.filter.addItems(
+            [
+                "All",
+                "Queued",
+                "Preparing",
+                "Downloading",
+                "Merging",
+                "Paused",
+                "Completed",
+                "Failed",
+                "Cancelled",
+            ]
+        )
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter by video title...")
+        filters.addWidget(self.filter)
+        filters.addWidget(self.search, 1)
+        layout.addLayout(filters)
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        self.table = QTableView()
+        self.model = DownloadModel(self.queue)
+        self.table.setModel(self.model)
+        self.table.setItemDelegateForColumn(2, ProgressDelegate(self.table))
+        self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(42)
+        self.table.verticalHeader().hide()
+        for column, width in enumerate([340, 110, 140, 110, 90, 145, 100, 160, 300]):
+            self.table.setColumnWidth(column, width)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.clicked.connect(self.clicked)
+        self.table.selectionModel().selectionChanged.connect(self.details)
+        splitter.addWidget(self.table)
+        self.detail = QLabel(
+            "No downloads yet. Add a YouTube video or playlist to get started.\n"
+            "Click a video title to open it in your browser. Select rows to pause or edit them."
+        )
+        self.detail.setWordWrap(True)
+        self.detail.setTextFormat(Qt.TextFormat.PlainText)
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        splitter.addWidget(self.detail)
+        splitter.setSizes([560, 100])
+        layout.addWidget(splitter, 1)
+        footer = QLabel(
+            "Quality is a maximum, not an upscale. Local folders, UNC shares and mounted "
+            "network drives are supported. Only download with permission."
+        )
+        footer.setWordWrap(True)
+        layout.addWidget(footer)
+        self.queue.updated.connect(self.refresh)
+        self.filter.currentTextChanged.connect(self.filter_changed)
+        self.search.textChanged.connect(self.filter_changed)
+        self.refresh()
+
+    def storage_error(self, message):
+        QMessageBox.critical(self, "Could not save the queue", message)
+
+    def selected_ids(self):
+        return {
+            self.model.visible[index.row()].id
+            for index in self.table.selectionModel().selectedRows()
+        }
+
+    def refresh(self):
+        self.model.refresh()
+        counts = {}
+        for item in self.queue.items:
+            counts[item.status] = counts.get(item.status, 0) + 1
+        speed = sum(item.speed for item in self.queue.items)
+        self.statusBar().showMessage(
+            f"{len(self.queue.items)} items  |  {counts.get('Downloading', 0)} downloading  |  "
+            f"{counts.get('Completed', 0)} completed  |  {counts.get('Failed', 0)} failed  |  "
+            f"{bytes_text(speed)}/s"
+        )
+        self.details()
+
+    def filter_changed(self, *_):
+        self.model.filter = self.filter.currentText()
+        self.model.search = self.search.text()
+        self.refresh()
+
+    def details(self, *_):
+        ids = self.selected_ids()
+        if not ids:
+            self.detail.setText(
+                "Add a video or playlist, then manage downloads from the queue.\n"
+                "Select a row for details. Click its title to open the YouTube page."
+            )
+            return
+        item = next(item for item in self.queue.items if item.id in ids)
+        self.detail.setText(
+            f"{item.title}\n{item.url}\nDestination: {item.destination}\n"
+            f"File: {item.filename or '-'}" + (f"\nError: {item.error}" if item.error else "")
+        )
+
+    def clicked(self, index):
+        if index.column() == 0:
+            QDesktopServices.openUrl(QUrl(self.model.visible[index.row()].url))
+
+    def add_link(self):
+        dialog = AddDialog(self.queue.settings, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.queue.add(dialog.items)
+
+    def settings(self):
+        dialog = SettingsDialog(self.queue.settings, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.queue.settings = dialog.value
+            self.queue.save()
+
+    def item_settings(self):
+        ids = self.selected_ids()
+        items = [item for item in self.queue.items if item.id in ids]
+        if not items:
+            return
+        if any(
+            item.id in self.queue.workers or item.status not in {"Paused", "Failed", "Cancelled"}
+            for item in items
+        ):
+            QMessageBox.information(
+                self,
+                "Item settings",
+                "Pause queued or active downloads first. Completed items cannot be edited.",
+            )
+            return
+        dialog = SettingsDialog(Settings(items[0].destination, items[0].height), self)
+        dialog.setWindowTitle("Selected item settings")
+        dialog.concurrent.hide()
+        dialog.layout().labelForField(dialog.concurrent).hide()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            for item in items:
+                item.destination = dialog.value.destination
+                item.height = dialog.value.height
+                item.percent = 0
+                item.actual_quality = ""
+            self.queue.save()
+            self.refresh()
+
+    def remove(self):
+        ids = self.selected_ids()
+        if not ids:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Remove items",
+                "Remove selected inactive items from the queue? Downloaded and partial files "
+                "are never deleted. Pause active items first.",
+            )
+            == QMessageBox.StandardButton.Yes
+        ):
+            self.queue.remove(ids)
+
+    def open_folder(self):
+        ids = self.selected_ids()
+        item = next((item for item in self.queue.items if item.id in ids), None)
+        if item:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(item.destination))
+
+    def closeEvent(self, event):
+        if self.queue.workers:
+            if not self.pending_close:
+                self.pending_close = True
+                self.queue.shutdown()
+                self.setEnabled(False)
+                self.statusBar().showMessage("Pausing downloads safely before closing...")
+            event.ignore()
+            QTimer.singleShot(250, self.close)
+            return
+        if not self.queue.save():
+            self.pending_close = False
+            self.setEnabled(True)
+            event.ignore()
+            return
+        self.queue.timer.stop()
+        event.accept()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Yet Another YouTube Downloader")
+    parser.add_argument("--smoke-test", action="store_true", help="Open UI briefly and exit.")
+    args = parser.parse_args()
+    application = QApplication(sys.argv[:1])
+    application.setApplicationName("YetAnotherYoutubeDownloader")
+    application.setOrganizationName("YAYD")
+    application.setStyle("Fusion")
+    application.setStyleSheet(STYLE)
+    directory = Path(
+        QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+    )
+    try:
+        window = MainWindow(Store(directory))
+    except (OSError, ValueError) as exc:
+        QMessageBox.critical(None, "Cannot load saved queue", str(exc))
+        return 1
+    window.show()
+    if args.smoke_test:
+        window.queue.timer.stop()
+        QTimer.singleShot(1200, window.close)
+    return application.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
