@@ -7,3 +7,5 @@ build/
 dist/
 *.egg-info/
 src/yayd/bin/
+src/yayd/resources/legal/third-party/
+third-party-sources/

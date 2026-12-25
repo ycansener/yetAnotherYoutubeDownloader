@@ -1,3 +1,4 @@
+import os
 import shutil
 import sys
 import threading
@@ -21,6 +22,25 @@ def base_options():
         "retries": 3,
         "js_runtimes": {"deno": {"path": runtime}} if runtime else {},
     }
+
+
+def ffmpeg_path(required=False):
+    configured = os.environ.get("IMAGEIO_FFMPEG_EXE")
+    if configured:
+        if not Path(configured).is_file():
+            raise ValueError("IMAGEIO_FFMPEG_EXE does not point to an FFmpeg executable.")
+        return configured
+    executable = shutil.which("ffmpeg")
+    if executable:
+        return executable
+    if not getattr(sys, "frozen", False):
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    if not required:
+        return None
+    raise ValueError(
+        "FFmpeg is required for video/audio merging. Install FFmpeg separately and add it to "
+        "PATH, or set IMAGEIO_FFMPEG_EXE to its executable. See About & legal -> README."
+    )
 
 
 def video_entry(info):
@@ -140,7 +160,7 @@ class DownloadWorker(QThread):
                         Path(destination)
                         / f"%(title).160B [%(id)s] [%(height)sp] [{self.item.id[:8]}].%(ext)s"
                     ),
-                    "ffmpeg_location": shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe(),
+                    "ffmpeg_location": ffmpeg_path(),
                     "merge_output_format": "mkv",
                     "noplaylist": True,
                     "continuedl": True,
@@ -156,6 +176,8 @@ class DownloadWorker(QThread):
                     raise ValueError("Video unavailable.")
                 self.check_stop()
                 self.stream_count = max(1, len(info.get("requested_formats", [])))
+                if self.stream_count > 1:
+                    ffmpeg_path(required=True)
                 self.changed.emit(
                     self.item.id,
                     {

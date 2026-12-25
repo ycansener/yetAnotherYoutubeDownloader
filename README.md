@@ -1,8 +1,44 @@
-# Yet Another YouTube Downloader
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="src/yayd/resources/assets/logo-dark.png">
+  <img src="src/yayd/resources/assets/logo-light.png" width="540" alt="YAYD - Yet Another YouTube Downloader">
+</picture>
 
-A Windows-first, native desktop POC inspired by qBittorrent's download queue.
+# Yet Another YouTube Downloader (YAYD)
+
+**Public, open-source software under the [MIT License](LICENSE).**
+A Windows-first, native desktop download manager inspired by qBittorrent's queue.
 Built with Python, PySide6 (Qt), yt-dlp and FFmpeg; the same application can be
 packaged for Windows, macOS and Linux.
+
+> **Use at your own risk.** You are responsible for content permissions,
+> copyright/neighboring rights, royalties, lawful use and service terms.
+> Publicly available content is not automatically lawful to download.
+> The software is provided "AS IS"; warranty/liability limitations apply only
+> to the extent permitted by law. Read the [Disclaimer](DISCLAIMER.md) and
+> [Responsible use terms](TERMS_OF_USE.md). No disclaimer guarantees immunity
+> from all claims or removes non-waivable legal rights.
+
+## Features
+
+- Native desktop interface with an original YAYD icon/logo and a qBittorrent-style queue.
+- Video URLs and automatic playlist expansion with checkboxes and per-video quality.
+- Per-item quality/destination settings and global defaults; local and network folders.
+- Status, progress, speed, ETA, actual quality and creation date, with clickable titles.
+- Concurrent downloads, pause/resume/retry/cancel, filtering and saved queue recovery.
+- First-use risk acknowledgment before the queue starts, and an **About & legal**
+  viewer containing bundled legal documents and dependency notices offline.
+
+## Downloads
+
+[GitHub Actions builds](https://github.com/ycansener/yetAnotherYoutubeDownloader/actions)
+produce Windows ZIPs and macOS/Linux tar.gz packages. Artifacts may require a
+GitHub sign-in and can expire. Extract the entire package, preserving its
+`_internal` directory and `third-party-sources` folder. macOS uses an `.app`;
+Linux uses the `YetAnotherYoutubeDownloader` executable. Archives preserve
+Unix executable permissions.
+
+This is an unsigned, experimental POC, not a Windows installation wizard.
+Signing/notarization, installers and automatic upgrades are not implemented.
 
 ## Try it on Windows
 
@@ -12,16 +48,32 @@ The locally built portable app is:
 dist\YetAnotherYoutubeDownloader\YetAnotherYoutubeDownloader.exe
 ```
 
-Keep the executable and its `_internal` directory together. No Python installation
-is needed for the packaged app. This is an unsigned POC, not an installer.
+No Python installation is needed for the packaged app.
 
-1. Open **Global settings** to choose a default destination, maximum quality and
+**Install FFmpeg separately for merged video/audio downloads.** Public packages
+deliberately do not redistribute the development wheel's GPL FFmpeg binary.
+See [FFmpeg downloads](https://ffmpeg.org/download.html) and the selected build's
+license/source notices. Add FFmpeg to your PATH and restart the app, or launch it
+from PowerShell with an explicit path:
+
+```powershell
+$env:IMAGEIO_FFMPEG_EXE = 'C:\Tools\ffmpeg\bin\ffmpeg.exe'
+& '.\YetAnotherYoutubeDownloader\YetAnotherYoutubeDownloader.exe'
+```
+
+Already-combined video/audio formats do not require merging. If a selected
+format needs FFmpeg and it is missing, the item fails with setup instructions.
+No codec, patent or royalty clearance is implied by installing FFmpeg.
+
+1. Read the first-use risk notice and linked documents. Check the acknowledgment
+   to continue, or choose **Exit**; no downloads start before acknowledgment.
+2. Open **Global settings** to choose a default destination, maximum quality and
    concurrent download count (1-8).
-2. Click **Add link**, enter a YouTube video or playlist URL, and **Fetch videos**.
-3. Check the videos you want. Each row has its own quality selector; use
+3. Click **Add link**, enter a YouTube video or playlist URL, and **Fetch videos**.
+4. Check the videos you want. Each row has its own quality selector; use
    **Apply quality to selected** for batch changes. Choose a destination and
    **Add to queue**.
-4. Select queue rows to pause, resume/retry, cancel, or open their destination.
+5. Select queue rows to pause, resume/retry, cancel, or open their destination.
    Click a video's title to open its YouTube page in the default browser.
    Pause an item before changing its settings.
 
@@ -82,21 +134,28 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
 ```powershell
 uv sync --frozen --extra dev --python 3.12
 uv run python tools\prepare_runtime.py
+uv run python -m tools.prepare_legal
 uv run yayd
 ```
 
 The preparation script downloads Deno from its official GitHub release and
 verifies the release asset's SHA256 digest before extraction. yt-dlp uses this
 local runtime and the installed EJS solver for YouTube's JavaScript challenges.
-FFmpeg is provided by `imageio-ffmpeg` unless an existing FFmpeg is on PATH.
+Development installs use `imageio-ffmpeg` unless you select an external FFmpeg.
+Public app packages require separately installed FFmpeg for merging.
 There is no runtime package download or remote solver execution.
+The legal preparation step collects upstream dependency notices and
+checksum-verified, matching Qt source archives for redistribution.
 
 ```powershell
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest -q
+uv run python -m tools.prepare_runtime
+uv run python -m tools.prepare_legal
 uv run pyinstaller --noconfirm yayd.spec
 uv run python -m tools.package
+uv run python -m tools.verify_package
 ```
 
 On macOS/Linux use your shell's usual path separator for these commands.
@@ -109,8 +168,24 @@ part of this POC.
 Tests exercise URL validation, actual yt-dlp format selection, per-item defaults,
 playlist selection, persistence/recovery, queue scheduling/pause/retry, Qt
 rendering/title actions, aggregate progress, and real HTTP downloads plus FFmpeg
-merging/decoding of self-generated media. No copyrighted YouTube content is
+merging/decoding of self-generated media. They also test first-use acknowledgment,
+declining without starting a queue, notice revisions, offline legal navigation,
+icon formats and external FFmpeg discovery. No copyrighted YouTube content is
 downloaded by the tests.
+
+## Branding
+
+Original AI-assisted project assets are in
+[`src/yayd/resources/assets`](src/yayd/resources/assets): the image master,
+1024px PNG, multi-size Windows ICO, macOS ICNS, and dark/light PNG wordmarks.
+They are covered by MIT to the extent protectable; no rights in third-party
+trademarks or independently created similar artwork are claimed.
+
+Regenerate the derived assets with:
+
+```powershell
+uv run python -m tools.generate_branding
+```
 
 ## POC boundaries
 
@@ -121,11 +196,26 @@ age, bot or rate restrictions; these are surfaced as errors, not bypassed.
 Playlist availability metadata is incomplete, so some unavailable entries can
 only be detected when downloading.
 
-Only download content you own or have permission to download, and comply with
-applicable law and YouTube's terms. Dependencies have their own licenses:
-[PySide6/Qt](https://doc.qt.io/qtforpython-6/licenses.html),
-[yt-dlp](https://github.com/yt-dlp/yt-dlp#license),
-[FFmpeg](https://ffmpeg.org/legal.html),
-[imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg), and
-[Deno](https://github.com/denoland/deno). Review dependency redistribution and
-source-offer requirements before publishing signed releases.
+## License, legal notices and community
+
+| Document | Purpose |
+| --- | --- |
+| [LICENSE](LICENSE) | MIT permission grant and standard warranty/liability disclaimer |
+| [DISCLAIMER.md](DISCLAIMER.md) | User risk, content rights, royalties, lawful use and liability limitations |
+| [TERMS_OF_USE.md](TERMS_OF_USE.md) | Responsible use; does not add restrictions to the MIT License |
+| [PRIVACY.md](PRIVACY.md) | Local records, external requests, retention and deletion |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Dependency licenses, Qt sources and external FFmpeg |
+| [SECURITY.md](SECURITY.md) | Vulnerability reporting and security expectations |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow and licensing |
+
+These documents are included with the app and linked from **About & legal**.
+The app records the acknowledged notice revision locally and asks again when
+the relevant notices change; it is not proof of content rights or a waiver of
+mandatory legal protections. The app sends no project-operated telemetry.
+
+YAYD is not affiliated with or endorsed by YouTube, Google or qBittorrent.
+This documentation is not legal advice. Obtain qualified advice when needed;
+neither open-source status nor these notices can guarantee immunity from every
+claim. For ordinary bugs/requests use
+[Issues](https://github.com/ycansener/yetAnotherYoutubeDownloader/issues);
+for sensitive reports read the security policy first.

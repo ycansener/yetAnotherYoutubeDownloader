@@ -6,6 +6,8 @@ build-backend = "hatchling.build"
 name = "yet-another-youtube-downloader"
 version = "0.1.0"
 description = "A native, cross-platform YouTube download queue."
+license = "MIT"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "PySide6>=6.8,<7",
@@ -22,6 +24,19 @@ yayd = "yayd.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/yayd"]
+
+[tool.hatch.build]
+artifacts = ["src/yayd/resources/legal/third-party/**"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"LICENSE" = "yayd/resources/legal/LICENSE"
+"DISCLAIMER.md" = "yayd/resources/legal/DISCLAIMER.md"
+"TERMS_OF_USE.md" = "yayd/resources/legal/TERMS_OF_USE.md"
+"PRIVACY.md" = "yayd/resources/legal/PRIVACY.md"
+"THIRD_PARTY_NOTICES.md" = "yayd/resources/legal/THIRD_PARTY_NOTICES.md"
+"README.md" = "yayd/resources/legal/README.md"
+"SECURITY.md" = "yayd/resources/legal/SECURITY.md"
+"CONTRIBUTING.md" = "yayd/resources/legal/CONTRIBUTING.md"
 
 [tool.ruff]
 line-length = 100

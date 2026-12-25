@@ -26,8 +26,10 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
       - run: uv run python -m tools.prepare_runtime
+      - run: uv run python -m tools.prepare_legal
       - run: uv run pyinstaller --noconfirm yayd.spec
       - run: uv run python -m tools.package
+      - run: uv run python -m tools.verify_package
       - uses: actions/upload-artifact@v4
         with:
           name: YAYD-${{ runner.os }}

@@ -33,6 +33,10 @@ def main():
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         (target / executable).write_bytes(archive.read(executable))
     (target / executable).chmod(0o755)
+    (target / "runtime.json").write_text(
+        json.dumps({"version": release["tag_name"], "asset": name, "sha256": digest}),
+        encoding="utf-8",
+    )
     print(f"Prepared Deno {release['tag_name']} at {target / executable}")
 
 

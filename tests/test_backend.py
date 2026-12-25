@@ -8,7 +8,7 @@ import imageio_ffmpeg
 import pytest
 import yt_dlp
 
-from yayd.backend import DownloadWorker, inspect_url
+from yayd.backend import DownloadWorker, ffmpeg_path, inspect_url
 from yayd.domain import Download
 
 
@@ -40,6 +40,27 @@ def test_stopped_download_does_not_start_network_request(app, tmp_path):
         worker.run()
         downloader.assert_not_called()
     assert outcomes == [(item.id, "Cancelled", "")]
+
+
+def test_packaged_app_uses_external_ffmpeg_and_reports_missing_merge_dependency(monkeypatch):
+    monkeypatch.delenv("IMAGEIO_FFMPEG_EXE", raising=False)
+    monkeypatch.setattr("yayd.backend.sys.frozen", True, raising=False)
+    with patch("yayd.backend.shutil.which", return_value=None):
+        assert ffmpeg_path() is None
+        with pytest.raises(ValueError, match="Install FFmpeg separately"):
+            ffmpeg_path(required=True)
+    with patch("yayd.backend.shutil.which", return_value="external-ffmpeg"):
+        assert ffmpeg_path(required=True) == "external-ffmpeg"
+
+
+def test_explicit_ffmpeg_path_is_respected_and_validated(monkeypatch, tmp_path):
+    executable = tmp_path / "ffmpeg.exe"
+    executable.write_bytes(b"test executable")
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(executable))
+    assert ffmpeg_path() == str(executable)
+    executable.unlink()
+    with pytest.raises(ValueError, match="does not point"):
+        ffmpeg_path()
 
 
 def test_progress_accounts_for_both_streams_and_waits_for_merge(app, tmp_path):

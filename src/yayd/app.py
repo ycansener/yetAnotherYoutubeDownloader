@@ -10,7 +10,7 @@ from PySide6.QtCore import (
     QTimer,
     QUrl,
 )
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 
 from yayd.backend import InspectWorker
 from yayd.domain import QUALITIES, Download, Settings, writable_destination, youtube_url
+from yayd.legal import DOCUMENTS, RESOURCES, LegalDialog, document_path, ensure_acknowledgment
 from yayd.queue import Queue
 from yayd.storage import Store
 
@@ -65,6 +66,8 @@ QProgressBar { background: #243249; border: 0; border-radius: 3px;
   color: #ffffff; text-align: center; min-height: 18px; }
 QProgressBar::chunk { background: #328cdc; border-radius: 3px; }
 QStatusBar { color: #aab9cd; background: #192334; }
+QTextBrowser { background: #192334; color: #dce5f2; border: 1px solid #34455e;
+  border-radius: 4px; padding: 10px; }
 """
 
 
@@ -434,6 +437,7 @@ class MainWindow(QMainWindow):
     def __init__(self, store):
         super().__init__()
         self.setWindowTitle("Yet Another YouTube Downloader")
+        self.setWindowIcon(QIcon(str(RESOURCES / "assets" / "icon.png")))
         self.resize(1440, 800)
         settings, items = store.load()
         self.queue = Queue(store, settings, items, self)
@@ -443,12 +447,20 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
         layout.setContentsMargins(22, 20, 22, 14)
-        heading = QLabel("Yet Another YouTube Downloader")
-        heading.setObjectName("heading")
-        layout.addWidget(heading)
-        subtitle = QLabel("Your videos. Your quality. Your download queue.")
-        subtitle.setObjectName("subtitle")
-        layout.addWidget(subtitle)
+        header = QHBoxLayout()
+        logo = QLabel()
+        logo.setAccessibleName("YAYD - Yet Another YouTube Downloader")
+        logo.setPixmap(
+            QPixmap(str(RESOURCES / "assets" / "logo-dark.png")).scaledToWidth(
+                500, Qt.TransformationMode.SmoothTransformation
+            )
+        )
+        header.addWidget(logo)
+        header.addStretch()
+        about = QPushButton("About & legal")
+        about.clicked.connect(self.about_legal)
+        header.addWidget(about)
+        layout.addLayout(header)
         toolbar = QHBoxLayout()
         for label, callback in [
             ("+ Add link", self.add_link),
@@ -514,8 +526,9 @@ class MainWindow(QMainWindow):
         splitter.setSizes([560, 100])
         layout.addWidget(splitter, 1)
         footer = QLabel(
-            "Quality is a maximum, not an upscale. Local folders, UNC shares and mounted "
-            "network drives are supported. Only download with permission."
+            "Public, MIT-licensed open-source software. Use at your own risk. "
+            "You are responsible for content rights, royalties and lawful use. "
+            "Liability limitations apply only as permitted by law. See About & legal."
         )
         footer.setWordWrap(True)
         layout.addWidget(footer)
@@ -526,6 +539,9 @@ class MainWindow(QMainWindow):
 
     def storage_error(self, message):
         QMessageBox.critical(self, "Could not save the queue", message)
+
+    def about_legal(self):
+        LegalDialog(self).exec()
 
     def selected_ids(self):
         return {
@@ -657,6 +673,28 @@ def main():
     application.setOrganizationName("YAYD")
     application.setStyle("Fusion")
     application.setStyleSheet(STYLE)
+    application.setWindowIcon(QIcon(str(RESOURCES / "assets" / "icon.png")))
+    application.setQuitOnLastWindowClosed(False)
+    if args.smoke_test:
+        dialog = LegalDialog(acknowledge=True)
+        for title, filename in DOCUMENTS.items():
+            try:
+                document_path(filename).read_text(encoding="utf-8")
+            except (OSError, ValueError):
+                return 1
+            dialog.show_document(title)
+        dialog.show_document("Risk and liability disclaimer")
+        if application.windowIcon().pixmap(32, 32).isNull():
+            return 1
+        QTimer.singleShot(1200, dialog.reject)
+        dialog.exec()
+        return 0
+    try:
+        if not ensure_acknowledgment():
+            return 0
+    except (OSError, ValueError) as exc:
+        QMessageBox.critical(None, "Cannot load legal notices", str(exc))
+        return 1
     directory = Path(
         QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
     )
@@ -666,9 +704,7 @@ def main():
         QMessageBox.critical(None, "Cannot load saved queue", str(exc))
         return 1
     window.show()
-    if args.smoke_test:
-        window.queue.timer.stop()
-        QTimer.singleShot(1200, window.close)
+    application.setQuitOnLastWindowClosed(True)
     return application.exec()
 
 
