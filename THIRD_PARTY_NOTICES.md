@@ -14,8 +14,9 @@ their respective owners; no affiliation or endorsement is claimed.
 | Qt Core, Gui, Widgets and Network | Dynamically loaded UI libraries | [Qt licensing](https://www.qt.io/licensing/open-source-lgpl-obligations), [source](https://download.qt.io/archive/qt/) |
 | yt-dlp | Metadata and downloads | [Unlicense/source](https://github.com/yt-dlp/yt-dlp) |
 | yt-dlp-ejs | Local YouTube JS solver | [Unlicense, MIT and ISC notices/source](https://github.com/yt-dlp/ejs) |
-| Deno | Separately installed local JS runtime | [MIT and upstream notices/source](https://github.com/denoland/deno) |
-| imageio-ffmpeg | FFmpeg executable discovery in development installs | [BSD-2-Clause/source](https://github.com/imageio/imageio-ffmpeg) |
+| QuickJS-NG | Included local JS runtime | [MIT and copyright notices/source](https://github.com/quickjs-ng/quickjs) |
+| FFmpeg / FFprobe | Included minimal stream-copy tools | [LGPL-2.1-or-later/source](https://ffmpeg.org/legal.html) |
+| imageio-ffmpeg | Development-only test fixture generator; its executable is not shipped | [BSD-2-Clause/source](https://github.com/imageio/imageio-ffmpeg) |
 | PyInstaller | Packaging and bootstrap | [GPL with distribution exception/source](https://github.com/pyinstaller/pyinstaller) |
 
 Other installed or bundled components include Requests, urllib3, certifi,
@@ -48,31 +49,33 @@ depending on its build configuration and linked libraries.
 Many prebuilt versions, including the FFmpeg in the development
 `imageio-ffmpeg` wheel, enable GPL components.
 
-To avoid distributing such binaries without their full corresponding source,
-**public YAYD app packages do not bundle FFmpeg**. They use a compatible
-FFmpeg that you separately install and make available through your PATH or
-`IMAGEIO_FFMPEG_EXE`. Development installations may use the binary provided
-by the separately installed `imageio-ffmpeg` dependency.
+**Public YAYD packages include a minimal FFmpeg/FFprobe build from unmodified,
+pinned official source, under LGPL-2.1-or-later.** It disables GPL/nonfree/version3
+features, autodetected external libraries, networking, encoders and decoders.
+It includes only the local-file demuxing, parsing, bitstream filtering and
+stream-copy muxing required for downloads. The development fixture generator's
+GPL-enabled FFmpeg is not included.
+
+Exact source archives, build scripts, checksum manifests and compiler-runtime
+notices accompany the app in `third-party-sources`. The application invokes
+the replaceable executables as separate processes, not as linked libraries.
+You may rebuild/replace them, including for debugging your modifications;
+YAYD does not restrict rights granted by their licenses.
 
 Obtaining or redistributing an FFmpeg build is subject to that build's notices
 and source obligations. YAYD does not claim ownership of FFmpeg or relicense it.
-Installing it separately does not waive codec patent, royalty or other
+Bundling these tools does not waive codec patent, royalty or other
 obligations that may apply in your jurisdiction.
 
-## Deno
+## QuickJS-NG
 
-Deno's own code uses MIT, but the executable also includes V8 and numerous
-other dependencies with separate notices. Its upstream binary releases do not
-currently supply a complete consolidated set of these notices
-([upstream issue](https://github.com/denoland/deno/issues/13515)).
-**Public YAYD packages therefore do not redistribute Deno.**
-Install it separately and expose it through PATH or `YAYD_DENO_EXE`.
-
-The build's notice index links to Deno's upstream licensing information;
-it is not claimed to be a complete license inventory for a Deno binary.
-Rebuilders who choose to bundle Deno must independently obtain and distribute
-the full required third-party notices. Do not assume the runtime's top-level
-MIT notice relicenses all dependencies.
+The app includes a compact QuickJS-NG executable built from pinned, unmodified
+upstream source without mimalloc or other optional external libraries.
+Its MIT license, original copyright notices, exact source and build script are
+included. It executes yt-dlp's installed local EJS solver for YouTube challenges.
+There is no Deno, Node.js or browser-engine dependency and no end-user runtime
+download. Build-time compiler support retains its own notices, including the
+GCC Runtime Library Exception where applicable.
 
 ## Redistributing YAYD
 

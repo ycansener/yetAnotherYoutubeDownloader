@@ -20,6 +20,22 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libegl1 libopengl0 libxcb-cursor0
       - run: uv sync --frozen --extra dev --python 3.12
+      - name: Install Windows build-only toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake
+      - name: Build Windows standalone helpers
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          export YAYD_BUILD_BASH="$(cygpath -w "$(command -v bash)")"
+          uv run python -m tools.prepare_runtime
+      - name: Build Unix standalone helpers
+        if: runner.os != 'Windows'
+        run: uv run python -m tools.prepare_runtime
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q

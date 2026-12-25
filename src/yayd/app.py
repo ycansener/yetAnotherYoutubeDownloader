@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from yayd.backend import InspectWorker
+from yayd.backend import InspectWorker, base_options, ffmpeg_path
 from yayd.domain import QUALITIES, Download, Settings, writable_destination, youtube_url
 from yayd.legal import DOCUMENTS, RESOURCES, LegalDialog, document_path, ensure_acknowledgment
 from yayd.queue import Queue
@@ -676,6 +676,13 @@ def main():
     application.setWindowIcon(QIcon(str(RESOURCES / "assets" / "icon.png")))
     application.setQuitOnLastWindowClosed(False)
     if args.smoke_test:
+        from importlib.resources import files
+
+        for script in ["core.min.js", "lib.min.js"]:
+            if not files("yt_dlp_ejs.yt.solver").joinpath(script).read_bytes():
+                return 1
+        base_options()
+        ffmpeg_path(required=True)
         dialog = LegalDialog(acknowledge=True)
         for title, filename in DOCUMENTS.items():
             try:

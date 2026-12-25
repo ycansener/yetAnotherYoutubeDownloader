@@ -44,8 +44,10 @@ browser cookies, account state, history and the destination site's privacy
 policy apply. Opening a destination launches your OS's file manager.
 Network-share access uses credentials already managed by your OS.
 
-The app does not provide cookie import or login management. Its Deno solver
-runs locally. FFmpeg runs as a separate local process; the app does not send
+The app does not provide cookie import or login management. Its included
+QuickJS-NG runtime and EJS solver run locally. The app does not download or
+install executable tools at runtime. Its included minimal FFmpeg runs as a
+separate local process; the app does not send
 media to a developer-operated conversion service. Build scripts, unlike the
 runtime app, contact package and source hosts to prepare distributions.
 

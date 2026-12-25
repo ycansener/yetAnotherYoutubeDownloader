@@ -39,8 +39,8 @@ Unix executable permissions.
 
 This is an unsigned, experimental POC, not a Windows installation wizard.
 Signing/notarization, installers and automatic upgrades are not implemented.
-Use current builds; earlier experimental artifacts predate the updated legal
-documents and external-runtime packaging policy.
+Use current builds; earlier experimental artifacts required external tools
+and are superseded by the standalone packages.
 
 ## Try it on Windows
 
@@ -50,25 +50,16 @@ The locally built portable app is:
 dist\YetAnotherYoutubeDownloader\YetAnotherYoutubeDownloader.exe
 ```
 
-No Python installation is needed for the packaged app.
+**The packaged app is standalone: no Python, Deno, Node.js, FFmpeg installation
+or additional tool download is needed.** Extract the complete archive and run
+the application. It includes a compact QuickJS-NG runtime for YouTube's
+JavaScript challenges and a minimal FFmpeg/FFprobe build for lossless merging.
+These helpers run locally and never download executable tools at runtime.
+Their licenses, exact sources and build instructions are included.
 
-**Install [Deno](https://docs.deno.com/runtime/getting_started/installation/)
-for YouTube's JavaScript challenges**, and **FFmpeg for merged video/audio
-downloads**. Public packages deliberately do not redistribute these executables
-without their complete required source/notices.
-See [FFmpeg downloads](https://ffmpeg.org/download.html) and the selected build's
-license/source notices. Add both runtimes to your PATH and restart the app, or launch it
-from PowerShell with an explicit path:
-
-```powershell
-$env:YAYD_DENO_EXE = 'C:\Tools\deno\deno.exe'
-$env:IMAGEIO_FFMPEG_EXE = 'C:\Tools\ffmpeg\bin\ffmpeg.exe'
-& '.\YetAnotherYoutubeDownloader\YetAnotherYoutubeDownloader.exe'
-```
-
-Already-combined video/audio formats do not require merging. If a selected
-format needs FFmpeg and it is missing, the item fails with setup instructions.
-No codec, patent or royalty clearance is implied by installing FFmpeg.
+FFmpeg is built without GPL/nonfree features or external codec libraries.
+It copies compressed streams; it does not transcode or upscale videos.
+No codec, patent or royalty clearance is implied by bundling it.
 
 1. Read the first-use risk notice and linked documents. Check the acknowledgment
    to continue, or choose **Exit**; no downloads start before acknowledgment.
@@ -138,23 +129,30 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
 
 ```powershell
 uv sync --frozen --extra dev --python 3.12
-uv run python tools\prepare_runtime.py
+uv run python -m tools.prepare_runtime
 uv run python -m tools.prepare_legal
 uv run yayd
 ```
 
-For development, the preparation script downloads Deno from its official GitHub release and
-verifies the release asset's SHA256 digest before extraction. yt-dlp uses this
-local runtime and the installed EJS solver for YouTube's JavaScript challenges.
-Development installs use `imageio-ffmpeg` unless you select an external FFmpeg.
-Public app packages require separately installed Deno for YouTube and FFmpeg for merging.
-There is no runtime package download or remote solver execution.
-The legal preparation step collects upstream dependency notices and
-checksum-verified, matching Qt source archives for redistribution.
+Source builds require build tools, **not end-user installations**. On Windows,
+use an MSYS2 UCRT64 environment with GCC, CMake and make; set `YAYD_BUILD_BASH`
+to that environment's `usr\bin\bash.exe` when running from PowerShell.
+On macOS/Linux, use the native C compiler, CMake and make.
+The CI workflow provisions the Windows build-only toolchain automatically.
+
+The preparation script downloads pinned QuickJS-NG and FFmpeg source archives,
+verifies their SHA256 digests against `tools/runtime-lock.json`, and builds
+only the required helpers. QuickJS does not include mimalloc or a browser engine.
+The installed EJS solver and these bundled helpers run locally; there is no
+runtime package download or remote solver execution. `imageio-ffmpeg` is a
+development-only fixture generator, and its executable is excluded from app
+packages. The legal preparation step collects dependency notices and exact
+runtime/Qt sources with reproducible build instructions.
 
 ```powershell
 uv run ruff check .
 uv run ruff format --check .
+uv run python -m tools.prepare_runtime
 uv run pytest -q
 uv run python -m tools.prepare_legal
 uv run pyinstaller --noconfirm yayd.spec
@@ -174,8 +172,10 @@ playlist selection, persistence/recovery, queue scheduling/pause/retry, Qt
 rendering/title actions, aggregate progress, and real HTTP downloads plus FFmpeg
 merging/decoding of self-generated media. They also test first-use acknowledgment,
 declining without starting a queue, notice revisions, offline legal navigation,
-icon formats and external FFmpeg discovery. No copyrighted YouTube content is
-downloaded by the tests.
+icon formats and bundled-first runtime discovery with no system tools on PATH.
+Real bundled helpers are tested with H.264/AAC, VP9/Opus, AV1/Opus and HEVC/AAC.
+The package verifier starts the actual app and runs its helpers without system
+tools on PATH. No copyrighted YouTube content is downloaded by the tests.
 
 ## Branding
 
@@ -208,7 +208,7 @@ only be detected when downloading.
 | [DISCLAIMER.md](DISCLAIMER.md) | User risk, content rights, royalties, lawful use and liability limitations |
 | [TERMS_OF_USE.md](TERMS_OF_USE.md) | Responsible use; does not add restrictions to the MIT License |
 | [PRIVACY.md](PRIVACY.md) | Local records, external requests, retention and deletion |
-| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Dependency licenses, Qt sources and external Deno/FFmpeg |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Dependency licenses and corresponding Qt/QuickJS/FFmpeg sources |
 | [SECURITY.md](SECURITY.md) | Vulnerability reporting and security expectations |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow and licensing |
 

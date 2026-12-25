@@ -1,0 +1,22 @@
+{
+  "quickjs": {
+    "name": "QuickJS-NG",
+    "version": "0.19.0",
+    "directory": "quickjs-0.19.0",
+    "source": {
+      "file": "quickjs-v0.19.0.tar.gz",
+      "url": "https://codeload.github.com/quickjs-ng/quickjs/tar.gz/refs/tags/v0.19.0",
+      "sha256": "99e20b45dc75293abad3a795957de1a5302e16bdbc707c93550aaf20c9891baf"
+    }
+  },
+  "ffmpeg": {
+    "name": "FFmpeg",
+    "version": "9.0.2",
+    "directory": "ffmpeg-9.0.2",
+    "source": {
+      "file": "ffmpeg-9.0.2.tar.xz",
+      "url": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
+      "sha256": "8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
+    }
+  }
+}

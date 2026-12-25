@@ -1,56 +1,48 @@
 import os
-import shutil
 import sys
 import threading
 from pathlib import Path
 
-import imageio_ffmpeg
 import yt_dlp
 from PySide6.QtCore import QThread, Signal
 
 from yayd.domain import Download, format_selector, writable_destination, youtube_url
 
 
-def base_options():
+def runtime_path(name, environment_variable, required=True):
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
-    bundled = root / "yayd" / "bin" / ("deno.exe" if sys.platform == "win32" else "deno")
-    configured = os.environ.get("YAYD_DENO_EXE")
-    if configured and not Path(configured).is_file():
-        raise ValueError("YAYD_DENO_EXE does not point to a Deno executable.")
-    runtime = configured or shutil.which("deno")
-    if not runtime and not getattr(sys, "frozen", False) and bundled.exists():
-        runtime = str(bundled)
-    if not runtime and getattr(sys, "frozen", False):
+    bundled = root / "yayd" / "bin" / (name + ".exe" if sys.platform == "win32" else name)
+    if bundled.is_file():
+        return str(bundled)
+    if not getattr(sys, "frozen", False):
+        configured = os.environ.get(environment_variable)
+        if configured:
+            if not Path(configured).is_file():
+                raise ValueError(f"{environment_variable} does not point to an executable.")
+            return configured
+    if not required:
+        return None
+    if getattr(sys, "frozen", False):
         raise ValueError(
-            "Deno is required for YouTube JavaScript challenges. Install Deno separately and "
-            "add it to PATH, or set YAYD_DENO_EXE to its executable. See About & legal -> README."
+            f"The included {name} helper is missing. Re-extract the complete application "
+            "package, including its _internal directory."
         )
+    raise ValueError("Prepare the bundled helpers with: python -m tools.prepare_runtime")
+
+
+def base_options():
     return {
         "quiet": True,
         "no_warnings": True,
         "socket_timeout": 20,
         "retries": 3,
-        "js_runtimes": {"deno": {"path": runtime}} if runtime else {},
+        "js_runtimes": {"quickjs": {"path": runtime_path("qjs", "YAYD_QUICKJS_EXE")}},
+        "ffmpeg_location": ffmpeg_path(required=bool(getattr(sys, "frozen", False))),
     }
 
 
 def ffmpeg_path(required=False):
-    configured = os.environ.get("IMAGEIO_FFMPEG_EXE")
-    if configured:
-        if not Path(configured).is_file():
-            raise ValueError("IMAGEIO_FFMPEG_EXE does not point to an FFmpeg executable.")
-        return configured
-    executable = shutil.which("ffmpeg")
-    if executable:
-        return executable
-    if not getattr(sys, "frozen", False):
-        return imageio_ffmpeg.get_ffmpeg_exe()
-    if not required:
-        return None
-    raise ValueError(
-        "FFmpeg is required for video/audio merging. Install FFmpeg separately and add it to "
-        "PATH, or set IMAGEIO_FFMPEG_EXE to its executable. See About & legal -> README."
-    )
+    return runtime_path("ffmpeg", "IMAGEIO_FFMPEG_EXE", required)
 
 
 def video_entry(info):
@@ -170,7 +162,6 @@ class DownloadWorker(QThread):
                         Path(destination)
                         / f"%(title).160B [%(id)s] [%(height)sp] [{self.item.id[:8]}].%(ext)s"
                     ),
-                    "ffmpeg_location": ffmpeg_path(),
                     "merge_output_format": "mkv",
                     "noplaylist": True,
                     "continuedl": True,

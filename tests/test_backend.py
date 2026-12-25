@@ -1,7 +1,10 @@
 import functools
 import http.server
+import json
 import subprocess
+import sys
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
 import imageio_ffmpeg
@@ -42,18 +45,25 @@ def test_stopped_download_does_not_start_network_request(app, tmp_path):
     assert outcomes == [(item.id, "Cancelled", "")]
 
 
-def test_packaged_app_uses_external_ffmpeg_and_reports_missing_merge_dependency(monkeypatch):
-    monkeypatch.delenv("IMAGEIO_FFMPEG_EXE", raising=False)
+def test_incomplete_package_reports_missing_helper_without_install_instructions(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr("yayd.backend.sys._MEIPASS", str(tmp_path), raising=False)
     monkeypatch.setattr("yayd.backend.sys.frozen", True, raising=False)
-    with patch("yayd.backend.shutil.which", return_value=None):
-        assert ffmpeg_path() is None
-        with pytest.raises(ValueError, match="Install FFmpeg separately"):
-            ffmpeg_path(required=True)
-    with patch("yayd.backend.shutil.which", return_value="external-ffmpeg"):
-        assert ffmpeg_path(required=True) == "external-ffmpeg"
+    external = tmp_path / "external"
+    external.write_bytes(b"external tool")
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(external))
+    monkeypatch.setenv("YAYD_QUICKJS_EXE", str(external))
+    assert ffmpeg_path() is None
+    with pytest.raises(ValueError, match="Re-extract the complete application"):
+        ffmpeg_path(required=True)
+    with pytest.raises(ValueError, match="Re-extract the complete application"):
+        base_options()
 
 
 def test_explicit_ffmpeg_path_is_respected_and_validated(monkeypatch, tmp_path):
+    monkeypatch.setattr("yayd.backend.sys._MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr("yayd.backend.sys.frozen", False, raising=False)
     executable = tmp_path / "ffmpeg.exe"
     executable.write_bytes(b"test executable")
     monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", str(executable))
@@ -63,22 +73,158 @@ def test_explicit_ffmpeg_path_is_respected_and_validated(monkeypatch, tmp_path):
         ffmpeg_path()
 
 
-def test_packaged_app_requires_external_deno_even_if_a_development_binary_exists(monkeypatch):
-    monkeypatch.delenv("YAYD_DENO_EXE", raising=False)
-    monkeypatch.setattr("yayd.backend.sys.frozen", True, raising=False)
-    with patch("yayd.backend.shutil.which", return_value=None):
-        with pytest.raises(ValueError, match="Install Deno separately"):
-            base_options()
+@pytest.mark.parametrize("frozen", [True, False])
+def test_bundled_helpers_take_priority_without_system_tools(monkeypatch, tmp_path, frozen):
+    monkeypatch.setattr("yayd.backend.sys._MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr("yayd.backend.sys.frozen", frozen, raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setenv("YAYD_QUICKJS_EXE", "invalid-external-runtime")
+    monkeypatch.setenv("IMAGEIO_FFMPEG_EXE", "invalid-external-ffmpeg")
+    directory = tmp_path / "yayd" / "bin"
+    directory.mkdir(parents=True)
+    suffix = ".exe" if sys.platform == "win32" else ""
+    for name in ["qjs", "ffmpeg"]:
+        (directory / (name + suffix)).write_bytes(b"bundled helper")
+    assert base_options()["js_runtimes"] == {"quickjs": {"path": str(directory / ("qjs" + suffix))}}
+    assert ffmpeg_path(required=True) == str(directory / ("ffmpeg" + suffix))
+    assert base_options()["ffmpeg_location"] == str(directory / ("ffmpeg" + suffix))
 
 
-def test_explicit_deno_path_is_respected_and_validated(monkeypatch, tmp_path):
-    executable = tmp_path / "deno.exe"
+def test_explicit_development_quickjs_path_is_respected_and_validated(monkeypatch, tmp_path):
+    monkeypatch.setattr("yayd.backend.sys._MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr("yayd.backend.sys.frozen", False, raising=False)
+    executable = tmp_path / "qjs.exe"
     executable.write_bytes(b"test executable")
-    monkeypatch.setenv("YAYD_DENO_EXE", str(executable))
-    assert base_options()["js_runtimes"] == {"deno": {"path": str(executable)}}
+    monkeypatch.setenv("YAYD_QUICKJS_EXE", str(executable))
+    assert base_options()["js_runtimes"] == {"quickjs": {"path": str(executable)}}
     executable.unlink()
     with pytest.raises(ValueError, match="does not point"):
         base_options()
+
+
+def test_real_bundled_quickjs_executes_modern_javascript_without_path(monkeypatch):
+    runtime = base_options()["js_runtimes"]["quickjs"]["path"]
+    monkeypatch.setenv("PATH", "")
+    result = subprocess.run(
+        [runtime, "-e", "console.log(JSON.stringify([1,2,3].map(n => n ** 2)))"],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert json.loads(result.stdout) == [1, 4, 9]
+
+
+@pytest.mark.parametrize(
+    "encoder,container,audio_encoder,video_codec,audio_codec,extra",
+    [
+        ("libvpx-vp9", "webm", "libopus", "vp9", "opus", ["-deadline", "realtime"]),
+        ("libaom-av1", "webm", "libopus", "av1", "opus", ["-cpu-used", "8"]),
+        (
+            "libx265",
+            "mp4",
+            "aac",
+            "hevc",
+            "aac",
+            ["-x265-params", "pools=1:frame-threads=1:log-level=error"],
+        ),
+    ],
+)
+def test_minimal_bundled_ffmpeg_merges_youtube_codecs(
+    tmp_path, monkeypatch, encoder, container, audio_encoder, video_codec, audio_codec, extra
+):
+    generator = imageio_ffmpeg.get_ffmpeg_exe()
+    video = tmp_path / ("video." + container)
+    audio = tmp_path / ("audio." + ("webm" if audio_codec == "opus" else "m4a"))
+    subprocess.run(
+        [
+            generator,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=128x72:r=5:d=0.4",
+            "-c:v",
+            encoder,
+            "-threads",
+            "1",
+            *extra,
+            str(video),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    subprocess.run(
+        [
+            generator,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=0.4",
+            "-c:a",
+            audio_encoder,
+            str(audio),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    minimal = Path(ffmpeg_path(required=True))
+    monkeypatch.setenv("PATH", "")
+    output = tmp_path / "merged.mkv"
+    subprocess.run(
+        [
+            str(minimal),
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(video),
+            "-i",
+            str(audio),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c",
+            "copy",
+            str(output),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    probe = subprocess.run(
+        [
+            str(minimal.with_name("ffprobe" + minimal.suffix)),
+            "-v",
+            "error",
+            "-show_streams",
+            "-of",
+            "json",
+            str(output),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert [stream["codec_name"] for stream in json.loads(probe.stdout)["streams"]] == [
+        video_codec,
+        audio_codec,
+    ]
+    subprocess.run(
+        [generator, "-v", "error", "-i", str(output), "-f", "null", "-"],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
 
 
 def test_progress_accounts_for_both_streams_and_waits_for_merge(app, tmp_path):

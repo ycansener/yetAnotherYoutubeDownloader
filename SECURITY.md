@@ -20,8 +20,10 @@ accounts, content or infrastructure without authorization.
 
 Use trusted builds, keep your OS and dependencies updated, protect network-share
 credentials, verify downloaded media, and back up important files. The app
-stores queue data locally without its own encryption. Deno and FFmpeg are
-external runtimes with their own security considerations.
+stores queue data locally without its own encryption. Its included QuickJS-NG
+and minimal FFmpeg helpers process remote challenge data and downloaded media
+locally. Separate processes are not an OS security sandbox; do not run the app
+as administrator. Updating the app also updates its bundled helpers.
 
 The [Disclaimer](DISCLAIMER.md), [Privacy notice](PRIVACY.md) and third-party
 licenses apply. None of these notices guarantees security or excludes

@@ -911,7 +911,6 @@ name = "yet-another-youtube-downloader"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "imageio-ffmpeg" },
     { name = "pyside6" },
     { name = "yt-dlp", extra = ["default"] },
     { name = "yt-dlp-ejs" },
@@ -919,6 +918,7 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "imageio-ffmpeg" },
     { name = "pyinstaller" },
     { name = "pytest" },
     { name = "ruff" },
@@ -926,7 +926,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "imageio-ffmpeg", specifier = ">=0.6,<1" },
+    { name = "imageio-ffmpeg", marker = "extra == 'dev'", specifier = ">=0.6,<1" },
     { name = "pyinstaller", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "pyside6", specifier = ">=6.8,<7" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },

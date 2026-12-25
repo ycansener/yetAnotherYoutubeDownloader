@@ -1,4 +1,4 @@
-"""Collect dependency notices and checksum-verified corresponding Qt source archives."""
+"""Collect dependency notices and corresponding sources for the bundled components."""
 
 import hashlib
 import json
@@ -97,7 +97,7 @@ def download_source(url):
 
 def collect_source_notices(archive, target, slug):
     links = []
-    with tarfile.open(archive, "r:xz") as source:
+    with tarfile.open(archive, "r:*") as source:
         for member in source:
             path = Path(member.name)
             if not member.isfile() or member.size > 2_000_000 or ".." in path.parts:
@@ -168,18 +168,57 @@ def main():
             raise RuntimeError(f"The Qt source archive did not supply {filename}.")
         (NOTICES / filename).write_bytes(licenses[0].read_bytes())
         index.extend(["", f"- [{filename}]({filename})"])
-    (NOTICES / "DENO-LICENSE.md").unlink(missing_ok=True)
-    index.extend(
+    runtime = json.loads(
+        (ROOT / "src" / "yayd" / "bin" / "runtime.json").read_text(encoding="utf-8")
+    )
+    source_index.extend(
         [
+            "## Standalone helpers",
             "",
-            "## Deno (external runtime)",
-            "",
-            "The executable is not included in public app packages.",
-            "",
-            "[Upstream licenses and notices](https://github.com/denoland/deno)",
+            "QuickJS-NG and minimal FFmpeg/FFprobe are built from the following unmodified "
+            "sources. Extract each archive here and run its platform build script using "
+            "GCC/CMake/make (MSYS2 UCRT64 on Windows) or the native Unix toolchain. "
+            "No GPL/nonfree FFmpeg features, external codec libraries or mimalloc are enabled. "
+            "The app communicates with these replaceable executables through subprocesses. "
+            "No YAYD restriction prohibits modifying or debugging these components.",
             "",
         ]
     )
+    for component in runtime["components"]:
+        source = component["source"]
+        archive = SOURCES / source["file"]
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != source["sha256"]:
+            raise RuntimeError(f"Runtime source checksum mismatch: {archive}")
+        index.extend(["", f"## {component['name']} {component['version']}", ""])
+        index.extend(collect_source_notices(archive, NOTICES, component["directory"]))
+        manifest.append(source)
+        script = SOURCES / component["build_script"]
+        digest = hashlib.sha256(script.read_bytes()).hexdigest()
+        manifest.append({"file": script.name, "sha256": digest})
+        source_index.extend(
+            [
+                f"## {component['name']} {component['version']}",
+                "",
+                source["url"],
+                "",
+                f"Archive: `{archive.name}`. SHA256: `{source['sha256']}`",
+                f"Build instructions: `{script.name}`. SHA256: `{digest}`",
+                "",
+            ]
+        )
+    compiler = SOURCES / "compiler-runtime-licenses"
+    index.extend(["", "## Compiler runtime notices", ""])
+    for source in sorted(compiler.rglob("*")):
+        if not source.is_file():
+            continue
+        relative = source.relative_to(SOURCES)
+        destination = NOTICES / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(source.read_bytes())
+        manifest.append(
+            {"file": relative.as_posix(), "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+        )
+        index.append(f"- [{relative.as_posix()}]({relative.as_posix()})")
     (NOTICES / "INDEX.md").write_text("\n".join(index) + "\n", encoding="utf-8")
     (SOURCES / "INDEX.md").write_text("\n".join(source_index) + "\n", encoding="utf-8")
     (SOURCES / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
