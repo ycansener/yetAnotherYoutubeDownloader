@@ -68,8 +68,8 @@ currently supply a complete consolidated set of these notices
 **Public YAYD packages therefore do not redistribute Deno.**
 Install it separately and expose it through PATH or `YAYD_DENO_EXE`.
 
-The build's notice index records Deno's own license for development/reference
-only; it is not claimed to be a complete license inventory for a Deno binary.
+The build's notice index links to Deno's upstream licensing information;
+it is not claimed to be a complete license inventory for a Deno binary.
 Rebuilders who choose to bundle Deno must independently obtain and distribute
 the full required third-party notices. Do not assume the runtime's top-level
 MIT notice relicenses all dependencies.

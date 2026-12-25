@@ -168,24 +168,15 @@ def main():
             raise RuntimeError(f"The Qt source archive did not supply {filename}.")
         (NOTICES / filename).write_bytes(licenses[0].read_bytes())
         index.extend(["", f"- [{filename}]({filename})"])
-    runtime_metadata = ROOT / "src" / "yayd" / "bin" / "runtime.json"
-    if not runtime_metadata.is_file():
-        raise RuntimeError(
-            "Prepare the development Deno runtime first to record its reference license."
-        )
-    runtime = json.loads(runtime_metadata.read_text(encoding="utf-8"))
-    deno_license = fetch(
-        f"https://raw.githubusercontent.com/denoland/deno/{runtime['version']}/LICENSE.md"
-    )
-    (NOTICES / "DENO-LICENSE.md").write_bytes(deno_license)
+    (NOTICES / "DENO-LICENSE.md").unlink(missing_ok=True)
     index.extend(
         [
             "",
-            f"## Deno {runtime['version']} (development/reference only)",
+            "## Deno (external runtime)",
             "",
             "The executable is not included in public app packages.",
             "",
-            "[Deno's own license](DENO-LICENSE.md)",
+            "[Upstream licenses and notices](https://github.com/denoland/deno)",
             "",
         ]
     )

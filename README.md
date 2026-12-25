@@ -156,7 +156,6 @@ checksum-verified, matching Qt source archives for redistribution.
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest -q
-uv run python -m tools.prepare_runtime
 uv run python -m tools.prepare_legal
 uv run pyinstaller --noconfirm yayd.spec
 uv run python -m tools.package

@@ -25,7 +25,6 @@ jobs:
       - run: uv run pytest -q
         env:
           QT_QPA_PLATFORM: offscreen
-      - run: uv run python -m tools.prepare_runtime
       - run: uv run python -m tools.prepare_legal
       - run: uv run pyinstaller --noconfirm yayd.spec
       - run: uv run python -m tools.package
