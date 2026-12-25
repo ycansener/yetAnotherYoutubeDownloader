@@ -96,12 +96,14 @@ uv run ruff check .
 uv run ruff format --check .
 uv run pytest -q
 uv run pyinstaller --noconfirm yayd.spec
+uv run python -m tools.package
 ```
 
 On macOS/Linux use your shell's usual path separator for these commands.
 Build on the target OS; PyInstaller does not cross-compile. The GitHub Actions
 workflow tests and packages all three operating systems and uploads build
-artifacts. macOS signing/notarization, Windows signing and installers are not
+artifacts (ZIP on Windows, permission-preserving tar.gz on macOS/Linux).
+macOS signing/notarization, Windows signing and installers are not
 part of this POC.
 
 Tests exercise URL validation, actual yt-dlp format selection, per-item defaults,
