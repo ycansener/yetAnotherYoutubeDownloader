@@ -39,6 +39,8 @@ Unix executable permissions.
 
 This is an unsigned, experimental POC, not a Windows installation wizard.
 Signing/notarization, installers and automatic upgrades are not implemented.
+Use current builds; earlier experimental artifacts predate the updated legal
+documents and external-runtime packaging policy.
 
 ## Try it on Windows
 
@@ -50,13 +52,16 @@ dist\YetAnotherYoutubeDownloader\YetAnotherYoutubeDownloader.exe
 
 No Python installation is needed for the packaged app.
 
-**Install FFmpeg separately for merged video/audio downloads.** Public packages
-deliberately do not redistribute the development wheel's GPL FFmpeg binary.
+**Install [Deno](https://docs.deno.com/runtime/getting_started/installation/)
+for YouTube's JavaScript challenges**, and **FFmpeg for merged video/audio
+downloads**. Public packages deliberately do not redistribute these executables
+without their complete required source/notices.
 See [FFmpeg downloads](https://ffmpeg.org/download.html) and the selected build's
-license/source notices. Add FFmpeg to your PATH and restart the app, or launch it
+license/source notices. Add both runtimes to your PATH and restart the app, or launch it
 from PowerShell with an explicit path:
 
 ```powershell
+$env:YAYD_DENO_EXE = 'C:\Tools\deno\deno.exe'
 $env:IMAGEIO_FFMPEG_EXE = 'C:\Tools\ffmpeg\bin\ffmpeg.exe'
 & '.\YetAnotherYoutubeDownloader\YetAnotherYoutubeDownloader.exe'
 ```
@@ -138,11 +143,11 @@ uv run python -m tools.prepare_legal
 uv run yayd
 ```
 
-The preparation script downloads Deno from its official GitHub release and
+For development, the preparation script downloads Deno from its official GitHub release and
 verifies the release asset's SHA256 digest before extraction. yt-dlp uses this
 local runtime and the installed EJS solver for YouTube's JavaScript challenges.
 Development installs use `imageio-ffmpeg` unless you select an external FFmpeg.
-Public app packages require separately installed FFmpeg for merging.
+Public app packages require separately installed Deno for YouTube and FFmpeg for merging.
 There is no runtime package download or remote solver execution.
 The legal preparation step collects upstream dependency notices and
 checksum-verified, matching Qt source archives for redistribution.
@@ -204,7 +209,7 @@ only be detected when downloading.
 | [DISCLAIMER.md](DISCLAIMER.md) | User risk, content rights, royalties, lawful use and liability limitations |
 | [TERMS_OF_USE.md](TERMS_OF_USE.md) | Responsible use; does not add restrictions to the MIT License |
 | [PRIVACY.md](PRIVACY.md) | Local records, external requests, retention and deletion |
-| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Dependency licenses, Qt sources and external FFmpeg |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Dependency licenses, Qt sources and external Deno/FFmpeg |
 | [SECURITY.md](SECURITY.md) | Vulnerability reporting and security expectations |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Contribution workflow and licensing |
 

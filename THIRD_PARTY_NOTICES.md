@@ -14,7 +14,7 @@ their respective owners; no affiliation or endorsement is claimed.
 | Qt Core, Gui, Widgets and Network | Dynamically loaded UI libraries | [Qt licensing](https://www.qt.io/licensing/open-source-lgpl-obligations), [source](https://download.qt.io/archive/qt/) |
 | yt-dlp | Metadata and downloads | [Unlicense/source](https://github.com/yt-dlp/yt-dlp) |
 | yt-dlp-ejs | Local YouTube JS solver | [Unlicense, MIT and ISC notices/source](https://github.com/yt-dlp/ejs) |
-| Deno | Local JS runtime | [MIT and upstream notices/source](https://github.com/denoland/deno) |
+| Deno | Separately installed local JS runtime | [MIT and upstream notices/source](https://github.com/denoland/deno) |
 | imageio-ffmpeg | FFmpeg executable discovery in development installs | [BSD-2-Clause/source](https://github.com/imageio/imageio-ffmpeg) |
 | PyInstaller | Packaging and bootstrap | [GPL with distribution exception/source](https://github.com/pyinstaller/pyinstaller) |
 
@@ -58,6 +58,21 @@ Obtaining or redistributing an FFmpeg build is subject to that build's notices
 and source obligations. YAYD does not claim ownership of FFmpeg or relicense it.
 Installing it separately does not waive codec patent, royalty or other
 obligations that may apply in your jurisdiction.
+
+## Deno
+
+Deno's own code uses MIT, but the executable also includes V8 and numerous
+other dependencies with separate notices. Its upstream binary releases do not
+currently supply a complete consolidated set of these notices
+([upstream issue](https://github.com/denoland/deno/issues/13515)).
+**Public YAYD packages therefore do not redistribute Deno.**
+Install it separately and expose it through PATH or `YAYD_DENO_EXE`.
+
+The build's notice index records Deno's own license for development/reference
+only; it is not claimed to be a complete license inventory for a Deno binary.
+Rebuilders who choose to bundle Deno must independently obtain and distribute
+the full required third-party notices. Do not assume the runtime's top-level
+MIT notice relicenses all dependencies.
 
 ## Redistributing YAYD
 

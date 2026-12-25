@@ -68,7 +68,8 @@ def test_legal_viewer_reads_canonical_documents_offline_and_restricts_local_link
         assert not dialog.browser.toPlainText().startswith("Legal document is missing:")
         assert len(dialog.browser.toPlainText()) > 100
     dialog.documents.setCurrentText("README / user guide")
-    assert "Install FFmpeg separately" in dialog.browser.toPlainText()
+    assert "YouTube's JavaScript challenges" in dialog.browser.toPlainText()
+    assert "FFmpeg for merged video/audio" in dialog.browser.toPlainText()
     assert "License, legal notices and community" in dialog.browser.toPlainText()
     dialog.follow_link(QUrl("LICENSE"))
     assert dialog.documents.currentText() == "MIT License"

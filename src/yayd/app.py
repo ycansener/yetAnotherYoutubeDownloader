@@ -457,7 +457,7 @@ class MainWindow(QMainWindow):
         )
         header.addWidget(logo)
         header.addStretch()
-        about = QPushButton("About & legal")
+        about = QPushButton("About && legal")
         about.clicked.connect(self.about_legal)
         header.addWidget(about)
         layout.addLayout(header)

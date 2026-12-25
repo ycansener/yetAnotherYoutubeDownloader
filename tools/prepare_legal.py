@@ -132,7 +132,7 @@ def main():
             f"https://download.qt.io/archive/qt/{major_minor}/{qt_version}/submodules/"
             f"{module}-everywhere-src-{qt_version}.tar.xz"
         )
-        for module in ["qtbase", "qtsvg", "qtimageformats", "qttranslations"]
+        for module in ["qtbase", "qtsvg", "qtimageformats", "qttranslations", "qtwayland"]
     ]
     urls.append(
         "https://download.qt.io/official_releases/QtForPython/pyside6/"
@@ -170,13 +170,25 @@ def main():
         index.extend(["", f"- [{filename}]({filename})"])
     runtime_metadata = ROOT / "src" / "yayd" / "bin" / "runtime.json"
     if not runtime_metadata.is_file():
-        raise RuntimeError("Prepare Deno first so its exact license can be included.")
+        raise RuntimeError(
+            "Prepare the development Deno runtime first to record its reference license."
+        )
     runtime = json.loads(runtime_metadata.read_text(encoding="utf-8"))
     deno_license = fetch(
         f"https://raw.githubusercontent.com/denoland/deno/{runtime['version']}/LICENSE.md"
     )
     (NOTICES / "DENO-LICENSE.md").write_bytes(deno_license)
-    index.extend(["", f"## Deno {runtime['version']}", "", "[Deno license](DENO-LICENSE.md)", ""])
+    index.extend(
+        [
+            "",
+            f"## Deno {runtime['version']} (development/reference only)",
+            "",
+            "The executable is not included in public app packages.",
+            "",
+            "[Deno's own license](DENO-LICENSE.md)",
+            "",
+        ]
+    )
     (NOTICES / "INDEX.md").write_text("\n".join(index) + "\n", encoding="utf-8")
     (SOURCES / "INDEX.md").write_text("\n".join(source_index) + "\n", encoding="utf-8")
     (SOURCES / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

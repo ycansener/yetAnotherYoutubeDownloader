@@ -59,7 +59,13 @@ def document_path(filename):
 
 def legal_revision():
     digest = hashlib.sha256(RISK_SUMMARY.encode("utf-8"))
-    for name in ["DISCLAIMER.md", "TERMS_OF_USE.md", "PRIVACY.md", "LICENSE"]:
+    for name in [
+        "DISCLAIMER.md",
+        "TERMS_OF_USE.md",
+        "PRIVACY.md",
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
+    ]:
         digest.update(document_path(name).read_bytes())
     return digest.hexdigest()
 

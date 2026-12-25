@@ -8,7 +8,7 @@ import imageio_ffmpeg
 import pytest
 import yt_dlp
 
-from yayd.backend import DownloadWorker, ffmpeg_path, inspect_url
+from yayd.backend import DownloadWorker, base_options, ffmpeg_path, inspect_url
 from yayd.domain import Download
 
 
@@ -61,6 +61,24 @@ def test_explicit_ffmpeg_path_is_respected_and_validated(monkeypatch, tmp_path):
     executable.unlink()
     with pytest.raises(ValueError, match="does not point"):
         ffmpeg_path()
+
+
+def test_packaged_app_requires_external_deno_even_if_a_development_binary_exists(monkeypatch):
+    monkeypatch.delenv("YAYD_DENO_EXE", raising=False)
+    monkeypatch.setattr("yayd.backend.sys.frozen", True, raising=False)
+    with patch("yayd.backend.shutil.which", return_value=None):
+        with pytest.raises(ValueError, match="Install Deno separately"):
+            base_options()
+
+
+def test_explicit_deno_path_is_respected_and_validated(monkeypatch, tmp_path):
+    executable = tmp_path / "deno.exe"
+    executable.write_bytes(b"test executable")
+    monkeypatch.setenv("YAYD_DENO_EXE", str(executable))
+    assert base_options()["js_runtimes"] == {"deno": {"path": str(executable)}}
+    executable.unlink()
+    with pytest.raises(ValueError, match="does not point"):
+        base_options()
 
 
 def test_progress_accounts_for_both_streams_and_waits_for_merge(app, tmp_path):

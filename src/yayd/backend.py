@@ -14,7 +14,17 @@ from yayd.domain import Download, format_selector, writable_destination, youtube
 def base_options():
     root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     bundled = root / "yayd" / "bin" / ("deno.exe" if sys.platform == "win32" else "deno")
-    runtime = str(bundled) if bundled.exists() else shutil.which("deno")
+    configured = os.environ.get("YAYD_DENO_EXE")
+    if configured and not Path(configured).is_file():
+        raise ValueError("YAYD_DENO_EXE does not point to a Deno executable.")
+    runtime = configured or shutil.which("deno")
+    if not runtime and not getattr(sys, "frozen", False) and bundled.exists():
+        runtime = str(bundled)
+    if not runtime and getattr(sys, "frozen", False):
+        raise ValueError(
+            "Deno is required for YouTube JavaScript challenges. Install Deno separately and "
+            "add it to PATH, or set YAYD_DENO_EXE to its executable. See About & legal -> README."
+        )
     return {
         "quiet": True,
         "no_warnings": True,

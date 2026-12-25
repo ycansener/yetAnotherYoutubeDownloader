@@ -43,6 +43,10 @@ def main():
         name = file.name.lower()
         if name == "ffmpeg" or (name.startswith("ffmpeg") and name.endswith(".exe")):
             raise RuntimeError("The public package must not redistribute an FFmpeg executable.")
+        if name in {"deno", "deno.exe"}:
+            raise RuntimeError(
+                "Deno must be installed separately, not redistributed in this package."
+            )
         if re.search(r"qt(?:6)?(?:pdf|virtualkeyboard|qml|quick)|qpdf", name, re.IGNORECASE):
             raise RuntimeError(
                 f"An unused Qt module escaped the LGPL-only packaging filter: {name}"

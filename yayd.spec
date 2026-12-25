@@ -13,7 +13,6 @@ analysis = Analysis(
     pathex=[str(root / "src")],
     binaries=[],
     datas=[
-        (str(root / "src" / "yayd" / "bin"), "yayd/bin"),
         (str(resources), "yayd/resources"),
         *[(str(root / name), "yayd/resources/legal") for name in documents],
     ],
