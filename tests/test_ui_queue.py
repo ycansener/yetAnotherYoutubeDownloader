@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+import pytest
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QDialog
 
@@ -62,6 +63,121 @@ def test_queue_concurrency_pause_retry_and_remove(app, tmp_path):
     queue.shutdown()
 
 
+@pytest.mark.parametrize("pause_seconds", [0, 30])
+def test_queue_waits_after_completion_and_resumes_at_deadline(
+    app, tmp_path, monkeypatch, pause_seconds
+):
+    clock = {"now": 100.0}
+    monkeypatch.setattr("yayd.queue.time.monotonic", lambda: clock["now"])
+    items = [Download(f"Video {i}", f"https://youtu.be/{i}", str(tmp_path), 720) for i in range(2)]
+    queue = Queue(
+        Store(tmp_path),
+        Settings(str(tmp_path), 1080, 1, pause_seconds),
+        items,
+        worker_factory=FakeWorker,
+    )
+    queue.timer.stop()
+    queue.pump()
+    queue.workers[items[0].id].finish("Completed")
+    queue.pump()
+    if pause_seconds:
+        assert items[1].status == "Queued"
+        clock["now"] = 129.99
+        queue.pump()
+        assert items[1].status == "Queued"
+        clock["now"] = 130.0
+        queue.pump()
+    assert items[1].status == "Preparing"
+    queue.shutdown()
+
+
+def test_queue_pause_does_not_stop_active_items_and_restarts_on_each_completion(
+    app, tmp_path, monkeypatch
+):
+    clock = {"now": 100.0}
+    monkeypatch.setattr("yayd.queue.time.monotonic", lambda: clock["now"])
+    items = [Download(f"Video {i}", f"https://youtu.be/{i}", str(tmp_path), 720) for i in range(4)]
+    queue = Queue(
+        Store(tmp_path),
+        Settings(str(tmp_path), 1080, 2, 30),
+        items,
+        worker_factory=FakeWorker,
+    )
+    queue.timer.stop()
+    queue.pump()
+    second = queue.workers[items[1].id]
+    queue.workers[items[0].id].finish("Completed")
+    clock["now"] = 110
+    queue.pump()
+    assert second.stopped is None
+    assert len(queue.workers) == 1
+    second.finish("Completed")
+    clock["now"] = 139.99
+    queue.pump()
+    assert all(item.status == "Queued" for item in items[2:])
+    clock["now"] = 140
+    queue.pump()
+    assert len(queue.workers) == 2
+    queue.shutdown()
+
+
+@pytest.mark.parametrize("status", ["Failed", "Paused", "Cancelled"])
+def test_unsuccessful_downloads_do_not_trigger_pause(app, tmp_path, status):
+    items = [Download(f"Video {i}", f"https://youtu.be/{i}", str(tmp_path), 720) for i in range(2)]
+    queue = Queue(
+        Store(tmp_path),
+        Settings(str(tmp_path), 1080, 1, 30),
+        items,
+        worker_factory=FakeWorker,
+    )
+    queue.timer.stop()
+    queue.pump()
+    queue.workers[items[0].id].finish(status)
+    queue.pump()
+    assert items[1].status == "Preparing"
+    queue.shutdown()
+
+
+def test_disabling_pause_releases_waiting_downloads(app, tmp_path, monkeypatch):
+    monkeypatch.setattr("yayd.queue.time.monotonic", lambda: 100.0)
+    items = [Download(f"Video {i}", f"https://youtu.be/{i}", str(tmp_path), 720) for i in range(2)]
+    queue = Queue(
+        Store(tmp_path),
+        Settings(str(tmp_path), 1080, 1, 30),
+        items,
+        worker_factory=FakeWorker,
+    )
+    queue.timer.stop()
+    queue.pump()
+    queue.workers[items[0].id].finish("Completed")
+    queue.pump()
+    assert items[1].status == "Queued"
+    queue.settings = Settings(str(tmp_path), 1080, 1, 0)
+    queue.pump()
+    assert items[1].status == "Preparing"
+    queue.shutdown()
+
+
+def test_completion_during_scheduling_blocks_the_next_start(app, tmp_path):
+    class ImmediateWorker(FakeWorker):
+        def start(self):
+            super().start()
+            self.finish("Completed")
+
+    items = [Download(f"Video {i}", f"https://youtu.be/{i}", str(tmp_path), 720) for i in range(2)]
+    queue = Queue(
+        Store(tmp_path),
+        Settings(str(tmp_path), 1080, 2, 30),
+        items,
+        worker_factory=ImmediateWorker,
+    )
+    queue.timer.stop()
+    queue.pump()
+    assert items[0].status == "Completed"
+    assert items[1].status == "Queued"
+    queue.shutdown()
+
+
 def test_playlist_selection_per_video_quality_and_unavailable_entries(app, tmp_path):
     settings = Settings(str(tmp_path), 1080)
     dialog = AddDialog(settings)
@@ -98,10 +214,13 @@ def test_global_settings_do_not_mutate_existing_items(app, tmp_path):
     item = Download("Test", "https://youtu.be/test", str(tmp_path), settings.height)
     dialog = SettingsDialog(settings)
     dialog.quality.setCurrentIndex(dialog.quality.findData(2160))
+    dialog.pause_seconds.setValue(17)
     dialog.save()
     assert dialog.value.height == 2160
     assert item.height == 1080
     assert settings.height == 1080
+    assert dialog.value.pause_seconds == 17
+    assert settings.pause_seconds == 0
 
 
 def test_native_window_progress_filter_and_title_action(app, tmp_path):
@@ -121,6 +240,14 @@ def test_native_window_progress_filter_and_title_action(app, tmp_path):
     with patch("yayd.app.QDesktopServices.openUrl") as open_url:
         window.clicked(window.model.index(0, 0))
         assert open_url.call_args.args[0].toString() == item.url
+    dialog = SettingsDialog(window.queue.settings, window)
+    with (
+        patch("yayd.app.SettingsDialog", return_value=dialog),
+        patch.object(dialog, "exec", return_value=QDialog.DialogCode.Rejected),
+    ):
+        window.item_settings()
+    assert dialog.pause_seconds.isHidden()
+    assert dialog.layout().labelForField(dialog.pause_seconds).isHidden()
     window.search.setText("absent")
     assert window.model.rowCount() == 0
     window.search.setText("")

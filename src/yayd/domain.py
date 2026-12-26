@@ -70,6 +70,7 @@ class Settings:
     destination: str = field(default_factory=lambda: str(Path.home() / "Downloads"))
     height: int = 1080
     concurrent: int = 2
+    pause_seconds: int = 0
 
 
 @dataclass

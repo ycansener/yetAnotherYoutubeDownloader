@@ -19,6 +19,8 @@ class Store:
                 raise ValueError("Invalid saved quality.")
             if not 1 <= settings.concurrent <= 8:
                 raise ValueError("Invalid saved concurrency.")
+            if type(settings.pause_seconds) is not int or not 0 <= settings.pause_seconds <= 3600:
+                raise ValueError("Invalid saved download pause.")
             items = [Download(**entry) for entry in data["downloads"]]
             for item in items:
                 if item.status in ACTIVE:

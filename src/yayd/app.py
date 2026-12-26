@@ -119,23 +119,34 @@ class DestinationField(QWidget):
 class SettingsDialog(QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Global defaults")
-        self.resize(620, 260)
+        self.setWindowTitle("Global settings")
+        self.resize(620, 320)
         form = QFormLayout(self)
         self.destination = DestinationField(settings.destination)
         self.quality = quality_combo(settings.height)
         self.concurrent = QSpinBox()
         self.concurrent.setRange(1, 8)
         self.concurrent.setValue(settings.concurrent)
+        self.pause_seconds = QSpinBox()
+        self.pause_seconds.setRange(0, 3600)
+        self.pause_seconds.setSuffix(" seconds")
+        self.pause_seconds.setSpecialValueText("Disabled (0 seconds)")
+        self.pause_seconds.setValue(settings.pause_seconds)
+        self.pause_seconds.setToolTip(
+            "Wait before starting new queued downloads after each completed download. "
+            "Already-running downloads continue. 0 disables the pause."
+        )
         form.addRow("Default destination", self.destination)
         form.addRow("Maximum quality", self.quality)
         form.addRow("Concurrent downloads", self.concurrent)
-        note = QLabel(
-            "Defaults apply to new items only. Existing downloads retain their settings.\n"
+        form.addRow("Pause after download", self.pause_seconds)
+        self.note = QLabel(
+            "Quality and destination defaults apply to new items only. "
+            "Concurrency and pause apply to the whole queue.\n"
             "Best video + audio are merged into MKV. Lower quality is used if needed."
         )
-        note.setWordWrap(True)
-        form.addRow(note)
+        self.note.setWordWrap(True)
+        form.addRow(self.note)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
@@ -150,6 +161,7 @@ class SettingsDialog(QDialog):
                 self.destination.value(),
                 self.quality.currentData(),
                 self.concurrent.value(),
+                self.pause_seconds.value(),
             )
             self.accept()
         except (OSError, ValueError) as exc:
@@ -615,6 +627,12 @@ class MainWindow(QMainWindow):
         dialog.setWindowTitle("Selected item settings")
         dialog.concurrent.hide()
         dialog.layout().labelForField(dialog.concurrent).hide()
+        dialog.pause_seconds.hide()
+        dialog.layout().labelForField(dialog.pause_seconds).hide()
+        dialog.note.setText(
+            "Changes apply to the selected items only.\n"
+            "Best video + audio are merged into MKV. Lower quality is used if needed."
+        )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             for item in items:
                 item.destination = dialog.value.destination

@@ -1,3 +1,5 @@
+import time
+
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from yayd.backend import DownloadWorker
@@ -14,6 +16,7 @@ class Queue(QObject):
         self.workers = {}
         self.worker_factory = worker_factory
         self.closing = False
+        self.last_completed_at = None
         self.timer = QTimer(self)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.pump)
@@ -40,6 +43,11 @@ class Queue(QObject):
                 break
             if item.status != "Queued" or item.id in self.workers:
                 continue
+            if (
+                self.last_completed_at is not None
+                and time.monotonic() - self.last_completed_at < self.settings.pause_seconds
+            ):
+                break
             item.status = "Preparing"
             item.error = ""
             worker = self.worker_factory(item, self)
@@ -64,6 +72,7 @@ class Queue(QObject):
             {"status": status, "error": error, "speed": 0, "eta": None},
         )
         if status == "Completed":
+            self.last_completed_at = time.monotonic()
             self.change(item_id, {"percent": 100})
         self.save()
 

@@ -25,10 +25,11 @@ DOCUMENTS = [
 ]
 
 
-def main():
+def main(dist=None):
     system = platform.system()
     name = "YetAnotherYoutubeDownloader"
-    bundle = ROOT / "dist" / (name + ".app" if system == "Darwin" else name)
+    dist = Path(dist) if dist is not None else ROOT / "dist"
+    bundle = dist / (name + ".app" if system == "Darwin" else name)
     executable = (
         bundle / "Contents" / "MacOS" / name
         if system == "Darwin"

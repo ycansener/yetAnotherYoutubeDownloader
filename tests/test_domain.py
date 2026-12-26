@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -78,7 +79,7 @@ def test_destination_creates_absolute_directory_and_cleans_probe(tmp_path):
 
 def test_saved_settings_and_downloads_survive_restart(tmp_path):
     store = Store(tmp_path)
-    settings = Settings(str(tmp_path), 2160, 3)
+    settings = Settings(str(tmp_path), 2160, 3, 15)
     item = Download("Video", "https://youtu.be/abc", str(tmp_path), 720)
     item.status = "Downloading"
     item.speed = 1000
@@ -99,3 +100,27 @@ def test_corrupted_state_is_not_silently_overwritten(tmp_path):
     with pytest.raises(ValueError, match="Saved state is invalid"):
         store.load()
     assert store.path.read_text() == "{broken"
+
+
+def test_saved_state_without_pause_setting_keeps_legacy_behavior(tmp_path):
+    store = Store(tmp_path)
+    store.path.write_text(
+        json.dumps(
+            {
+                "settings": {"destination": str(tmp_path), "height": 1080, "concurrent": 2},
+                "downloads": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings, items = store.load()
+    assert settings.pause_seconds == 0
+    assert items == []
+
+
+@pytest.mark.parametrize("pause", [-1, 3601, 0.5])
+def test_invalid_saved_pause_is_rejected(tmp_path, pause):
+    store = Store(tmp_path)
+    store.save(Settings(str(tmp_path), pause_seconds=pause), [])
+    with pytest.raises(ValueError, match="Saved state is invalid"):
+        store.load()

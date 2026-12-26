@@ -6,9 +6,9 @@ import tarfile
 from pathlib import Path
 
 
-def main():
+def main(dist=None):
     root = Path(__file__).resolve().parents[1]
-    dist = root / "dist"
+    dist = Path(dist) if dist is not None else root / "dist"
     system = platform.system()
     name = f"YAYD-{system}-{platform.machine()}"
     bundle = "YetAnotherYoutubeDownloader"

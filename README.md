@@ -64,7 +64,7 @@ No codec, patent or royalty clearance is implied by bundling it.
 1. Read the first-use risk notice and linked documents. Check the acknowledgment
    to continue, or choose **Exit**; no downloads start before acknowledgment.
 2. Open **Global settings** to choose a default destination, maximum quality and
-   concurrent download count (1-8).
+   concurrent download count (1-8) and **Pause after download** (0-3600 seconds).
 3. Click **Add link**, enter a YouTube video or playlist URL, and **Fetch videos**.
 4. Check the videos you want. Each row has its own quality selector; use
    **Apply quality to selected** for batch changes. Choose a destination and
@@ -114,6 +114,12 @@ streams are needed; unknown estimates display `-`.
 - Each item retains its own quality/destination; global defaults affect only
   future items. The same video can be added more than once. Output names include
   the video ID and queue-item ID to prevent concurrent items writing the same file.
+- **Pause after download** is a saved, queue-wide setting. After each successful
+  completion, no new queued downloads start for the configured number of seconds.
+  Already-running downloads continue; another completion restarts the pause.
+  Set concurrency to 1 for a pause between every download. `0` disables the pause
+  (the default). Failed, paused and cancelled items do not trigger it.
+  Changing the setting applies immediately; the cooldown timer resets on app restart.
 - Pause/cancel are cooperative, including during metadata requests or FFmpeg
   processing; they may wait for the current operation to reach a safe boundary.
   Resume reuses yt-dlp partial files when available.
