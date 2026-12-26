@@ -244,12 +244,15 @@ def test_global_settings_do_not_mutate_existing_items(app, tmp_path):
     dialog = SettingsDialog(settings)
     dialog.quality.setCurrentIndex(dialog.quality.findData(2160))
     dialog.pause_seconds.setValue(17)
+    dialog.failover_cooldown_seconds.setValue(600)
     dialog.save()
     assert dialog.value.height == 2160
     assert item.height == 1080
     assert settings.height == 1080
     assert dialog.value.pause_seconds == 17
     assert settings.pause_seconds == 0
+    assert dialog.value.failover_cooldown_seconds == 600
+    assert settings.failover_cooldown_seconds == 300
 
 
 def test_native_window_progress_filter_and_title_action(app, tmp_path):
@@ -277,6 +280,8 @@ def test_native_window_progress_filter_and_title_action(app, tmp_path):
         window.item_settings()
     assert dialog.pause_seconds.isHidden()
     assert dialog.layout().labelForField(dialog.pause_seconds).isHidden()
+    assert dialog.failover_cooldown_seconds.isHidden()
+    assert dialog.layout().labelForField(dialog.failover_cooldown_seconds).isHidden()
     window.search.setText("absent")
     assert window.model.rowCount() == 0
     window.search.setText("")
@@ -578,6 +583,8 @@ def test_settings_toolbar_opens_global_settings_and_cooldown(tray_window):
     settings.assert_called_once_with(window.queue.settings, window)
     assert not dialog.pause_seconds.isHidden()
     assert dialog.pause_seconds.value() == 17
+    assert not dialog.failover_cooldown_seconds.isHidden()
+    assert dialog.failover_cooldown_seconds.value() == 300
 
 
 def test_confirmed_shutdown_cancels_retains_history_and_waits_for_workers(tray_window, tmp_path):
@@ -1087,3 +1094,441 @@ def test_failed_preparation_blocks_scheduling_until_a_successful_save(app, tmp_p
     assert len(queue.workers) == 2
     queue.shutdown()
     store.close()
+
+
+BOT_ERROR = "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use cookies."
+
+
+@pytest.fixture
+def retry_queue(app, tmp_path, monkeypatch):
+    clock = {"now": 100.0}
+    monkeypatch.setattr("yayd.queue.time.time", lambda: clock["now"])
+    monkeypatch.setattr("yayd.queue.time.monotonic", lambda: clock["now"])
+    items = [Download(f"Video {i}", f"https://youtu.be/{i}", str(tmp_path), 720) for i in range(3)]
+    settings = Settings(str(tmp_path), concurrent=2, failover_cooldown_seconds=30)
+    store = Store(tmp_path)
+    store.save(settings, items)
+    queue = Queue(store, settings, items, worker_factory=FakeWorker)
+    queue.timer.stop()
+    yield queue, items, clock
+    queue.shutdown(cancel=True)
+    store.close()
+
+
+def test_bot_failure_waits_then_retries_before_fresh_downloads(retry_queue):
+    queue, items, clock = retry_queue
+    queue.pump()
+    worker = queue.workers[items[0].id]
+    healthy = queue.workers[items[1].id]
+    worker.changed.emit(items[0].id, {"percent": 42, "speed": 1000, "eta": 10})
+    worker.finish("Failed", BOT_ERROR)
+    assert (items[0].status, items[0].percent, items[0].speed, items[0].eta) == (
+        "Retry scheduled",
+        42,
+        0,
+        None,
+    )
+    assert items[0].bot_check_at == 100
+    assert items[0].retry_at == 130
+    assert items[0].error == BOT_ERROR
+    assert healthy.stopped is None
+    clock["now"] = 129.99
+    queue.pump()
+    assert items[0].status == "Retry scheduled"
+    assert items[2].status == "Queued"
+    healthy.finish("Completed")
+    clock["now"] = 130
+    queue.pump()
+    assert items[0].status == "Preparing"
+    assert items[0].retry_at is items[0].bot_check_at is None
+    assert list(queue.workers) == [items[0].id]
+    queue.pump()
+    assert items[2].status == "Queued"
+    queue.workers[items[0].id].finish("Completed")
+    queue.pump()
+    assert items[2].status == "Preparing"
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "ERROR: HTTP Error 429: Too Many Requests",
+        "Sign in to confirm your age.",
+        "Network unavailable",
+        "No usable JavaScript runtime could be found.",
+    ],
+)
+def test_non_bot_failures_stay_failed_and_do_not_trigger_failover(retry_queue, error):
+    queue, items, _ = retry_queue
+    queue.settings.pause_seconds = 60
+    queue.pump()
+    queue.workers[items[0].id].finish("Failed", error)
+    queue.pump()
+    assert items[0].status == "Failed"
+    assert items[0].error == error
+    assert items[0].retry_at is items[0].bot_check_at is None
+    assert items[2].status == "Preparing"
+    assert queue.last_completed_at is None
+
+
+def test_further_bot_failures_extend_all_pending_deadlines_atomically(retry_queue):
+    queue, items, clock = retry_queue
+    queue.pump()
+    queue.workers[items[0].id].finish("Failed", BOT_ERROR)
+    clock["now"] = 110
+    queue.workers[items[1].id].finish("Failed", BOT_ERROR)
+    assert [item.retry_at for item in items[:2]] == [140, 140]
+    assert [item.bot_check_at for item in items[:2]] == [100, 110]
+    assert queue.store.load()[1] == items
+    clock["now"] = 139.99
+    queue.pump()
+    assert not queue.workers
+    clock["now"] = 140
+    queue.pump()
+    assert list(queue.workers) == [items[0].id]
+    assert items[1].status == "Retry scheduled"
+    assert items[2].status == "Queued"
+    queue.workers[items[0].id].finish("Failed", BOT_ERROR)
+    assert [item.retry_at for item in items[:2]] == [170, 170]
+    assert queue.store.load()[1] == items
+    clock["now"] = 169.99
+    queue.pump()
+    assert not queue.workers
+
+
+def test_recovery_probes_run_one_at_a_time_and_honor_success_cooldown(retry_queue):
+    queue, items, clock = retry_queue
+    queue.settings.pause_seconds = 10
+    queue.pump()
+    for worker in list(queue.workers.values()):
+        worker.finish("Failed", BOT_ERROR)
+    clock["now"] = 130
+    queue.pump()
+    queue.pump()
+    assert list(queue.workers) == [items[0].id]
+    queue.workers[items[0].id].finish("Completed")
+    queue.pump()
+    assert not queue.workers
+    assert items[1].retry_at == 130
+    clock["now"] = 139.99
+    queue.pump()
+    assert not queue.workers
+    clock["now"] = 140
+    queue.pump()
+    assert list(queue.workers) == [items[1].id]
+    assert items[2].status == "Queued"
+    queue.workers[items[1].id].finish("Completed")
+    queue.pump()
+    assert items[2].status == "Queued"
+    clock["now"] = 150
+    queue.pump()
+    assert items[2].status == "Preparing"
+
+
+def test_successful_running_download_can_delay_a_due_bot_retry(retry_queue):
+    queue, items, clock = retry_queue
+    queue.settings.pause_seconds = 60
+    queue.pump()
+    queue.workers[items[0].id].finish("Failed", BOT_ERROR)
+    clock["now"] = 110
+    queue.workers[items[1].id].finish("Completed")
+    clock["now"] = 130
+    queue.pump()
+    assert items[0].status == "Retry scheduled"
+    clock["now"] = 169.99
+    queue.pump()
+    assert not queue.workers
+    clock["now"] = 170
+    queue.pump()
+    assert list(queue.workers) == [items[0].id]
+
+
+def test_retry_failing_differently_stops_automatic_retries(retry_queue):
+    queue, items, clock = retry_queue
+    queue.settings.concurrent = 1
+    queue.pump()
+    queue.workers[items[0].id].finish("Failed", BOT_ERROR)
+    clock["now"] = 130
+    queue.pump()
+    queue.workers[items[0].id].finish("Failed", "Network unavailable")
+    queue.pump()
+    assert items[0].status == "Failed"
+    assert items[0].retry_at is items[0].bot_check_at is None
+    assert items[1].status == "Preparing"
+
+
+@pytest.mark.parametrize("previous,new,deadline", [(30, 60, 170), (60, 30, 140)])
+def test_settings_change_recalculates_from_latest_bot_failure(retry_queue, previous, new, deadline):
+    queue, items, clock = retry_queue
+    queue.settings.failover_cooldown_seconds = previous
+    queue.pump()
+    queue.workers[items[0].id].finish("Failed", BOT_ERROR)
+    clock["now"] = 110
+    queue.workers[items[1].id].finish("Failed", BOT_ERROR)
+    clock["now"] = 120
+    candidate = Settings(queue.settings.destination, failover_cooldown_seconds=new)
+    assert queue.save(candidate)
+    queue.settings = candidate
+    assert [item.retry_at for item in items[:2]] == [deadline, deadline]
+    assert queue.store.load() == (candidate, items)
+    clock["now"] = deadline - 0.01
+    queue.pump()
+    assert not queue.workers
+    clock["now"] = deadline
+    queue.pump()
+    assert list(queue.workers) == [items[0].id]
+
+
+def test_settings_save_failure_preserves_existing_retry_deadlines(retry_queue):
+    queue, items, clock = retry_queue
+    queue.pump()
+    for worker in list(queue.workers.values()):
+        worker.finish("Failed", BOT_ERROR)
+    original = queue.settings
+    with patch.object(queue.store, "save", side_effect=OSError("Database locked")):
+        assert not queue.save(Settings(original.destination, failover_cooldown_seconds=60))
+    assert queue.settings is original
+    assert [item.retry_at for item in items[:2]] == [130, 130]
+    assert queue.store.load() == (original, items)
+    clock["now"] = 200
+    queue.pump()
+    assert not queue.workers
+    assert queue.save()
+    queue.pump()
+    assert list(queue.workers) == [items[0].id]
+
+
+def test_failover_persistence_failure_blocks_new_starts_until_saved(retry_queue):
+    queue, items, clock = retry_queue
+    queue.pump()
+    with patch.object(queue.store, "save", side_effect=OSError("Database locked")):
+        queue.workers[items[0].id].finish("Failed", BOT_ERROR)
+    assert queue.storage_blocked
+    assert items[0].status == "Retry scheduled"
+    clock["now"] = 200
+    queue.pump()
+    assert items[2].status == "Queued"
+    assert queue.save()
+    queue.pump()
+    assert items[0].status == "Preparing"
+    assert items[2].status == "Queued"
+
+
+def test_retry_start_persistence_failure_restores_scheduled_state(retry_queue):
+    queue, items, clock = retry_queue
+    queue.pump()
+    queue.workers[items[0].id].finish("Failed", BOT_ERROR)
+    clock["now"] = 130
+    with patch.object(queue.store, "save_item", side_effect=OSError("Database locked")):
+        queue.pump()
+    assert (items[0].status, items[0].retry_at, items[0].bot_check_at, items[0].error) == (
+        "Retry scheduled",
+        130,
+        100,
+        BOT_ERROR,
+    )
+    assert queue.retry_probe_id is None
+    assert items[0].id not in queue.workers
+    assert queue.save()
+    queue.pump()
+    assert items[0].status == "Preparing"
+
+
+@pytest.mark.parametrize("action", ["progress", "add", "remove"])
+def test_other_writes_commit_unsaved_retries_before_unblocking(retry_queue, action):
+    queue, items, clock = retry_queue
+    first, healthy, upcoming = items
+    queue.pump()
+    with patch.object(queue.store, "save", side_effect=OSError("Database locked")):
+        queue.workers[first.id].finish("Failed", BOT_ERROR)
+    assert queue.storage_blocked
+    if action == "progress":
+        queue.workers[healthy.id].changed.emit(healthy.id, {"percent": 42})
+    elif action == "add":
+        queue.add(
+            [Download("Extra", "https://youtu.be/extra", healthy.destination, 720, status="Paused")]
+        )
+    else:
+        queue.remove({upcoming.id})
+    assert not queue.storage_blocked
+    with sqlite3.connect(queue.store.path) as connection:
+        assert connection.execute(
+            "SELECT status, retry_at, bot_check_at FROM downloads WHERE id = ?",
+            (first.id,),
+        ).fetchone() == ("Retry scheduled", 130, 100)
+    clock["now"] = 130
+    queue.pump()
+    assert first.status == "Preparing"
+
+
+@pytest.mark.parametrize("operation", ["pause", "cancel", "resume", "remove", "shutdown"])
+def test_manual_actions_stop_scheduled_retries(retry_queue, operation):
+    queue, items, clock = retry_queue
+    first, _, upcoming = items
+    queue.pump()
+    queue.workers[first.id].finish("Failed", BOT_ERROR)
+    if operation == "pause":
+        queue.pause({first.id})
+    elif operation == "cancel":
+        queue.pause({first.id}, cancel=True)
+    elif operation == "resume":
+        queue.resume({first.id})
+    elif operation == "remove":
+        queue.remove({first.id})
+    else:
+        assert queue.cancel_and_save()
+    if operation != "remove":
+        assert first.retry_at is first.bot_check_at is None
+        assert (
+            first.status
+            == {
+                "pause": "Paused",
+                "cancel": "Cancelled",
+                "resume": "Queued",
+                "shutdown": "Cancelled",
+            }[operation]
+        )
+    else:
+        assert first not in queue.items
+        with sqlite3.connect(queue.store.path) as connection:
+            assert not connection.execute(
+                "SELECT id FROM downloads WHERE id = ?",
+                (first.id,),
+            ).fetchall()
+    queue.pump()
+    if operation == "resume":
+        assert first.status == "Preparing"
+    elif operation == "shutdown":
+        assert upcoming.status == "Cancelled"
+    else:
+        assert upcoming.status == "Preparing"
+    clock["now"] = 200
+    queue.pump()
+    if operation != "remove":
+        assert first.status != "Retry scheduled"
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_pause_request_wins_over_late_bot_failure(retry_queue, cancel):
+    queue, items, _ = retry_queue
+    queue.pump()
+    worker = queue.workers[items[0].id]
+    queue.pause({items[0].id}, cancel=cancel)
+    worker.changed.emit(items[0].id, {"status": "Downloading", "percent": 42})
+    worker.finish("Failed", BOT_ERROR)
+    assert items[0].status == ("Cancelled" if cancel else "Paused")
+    assert items[0].retry_at is items[0].bot_check_at is None
+
+
+def test_shutdown_prevents_late_bot_failures_from_rescheduling(retry_queue):
+    queue, items, _ = retry_queue
+    queue.pump()
+    workers = list(queue.workers.values())
+    assert queue.cancel_and_save()
+    for worker in workers:
+        worker.finish("Failed", BOT_ERROR)
+    assert not queue.workers
+    assert all(item.status == "Cancelled" for item in items)
+    assert all(item.retry_at is item.bot_check_at is None for item in items)
+    assert queue.store.load() == (queue.settings, items)
+
+
+def test_retry_survives_restart_without_resetting_its_deadline(retry_queue):
+    queue, items, clock = retry_queue
+    queue.settings.concurrent = 1
+    queue.pump()
+    queue.workers[items[0].id].finish("Failed", BOT_ERROR)
+    queue.store.close()
+    store = Store(queue.store.path.parent)
+    settings, restored = store.load()
+    restarted = Queue(store, settings, restored, worker_factory=FakeWorker)
+    restarted.timer.stop()
+    clock["now"] = 129.99
+    restarted.pump()
+    assert not restarted.workers
+    assert restored[0].retry_at == 130
+    clock["now"] = 130
+    restarted.pump()
+    assert list(restarted.workers) == [restored[0].id]
+    restarted.shutdown(cancel=True)
+    store.close()
+
+
+def test_synchronous_bot_failure_and_reentrant_pump_hold_the_queue(retry_queue):
+    queue, items, clock = retry_queue
+    starts = []
+
+    class ImmediateBotWorker(FakeWorker):
+        def start(self):
+            super().start()
+            starts.append(self.item.id)
+            if self.item.id == items[0].id:
+                self.finish("Failed", BOT_ERROR)
+
+    queue.worker_factory = ImmediateBotWorker
+    queue.updated.connect(queue.pump)
+    queue.pump()
+    assert starts == [items[0].id]
+    assert items[0].retry_at == 130
+    assert all(item.status == "Queued" for item in items[1:])
+    clock["now"] = 130
+    queue.pump()
+    assert starts == [items[0].id, items[0].id]
+    assert items[0].retry_at == 160
+    assert all(item.status == "Queued" for item in items[1:])
+
+
+def test_retry_countdown_updates_once_per_second_even_during_a_probe(retry_queue):
+    queue, items, clock = retry_queue
+    queue.pump()
+    for worker in list(queue.workers.values()):
+        worker.finish("Failed", BOT_ERROR)
+    clock["now"] = 130
+    queue.pump()
+    candidate = Settings(queue.settings.destination, failover_cooldown_seconds=60)
+    assert queue.save(candidate)
+    queue.settings = candidate
+    updates = Mock()
+    queue.updated.connect(updates)
+    queue.updated.connect(queue.pump)
+    clock["now"] = 131
+    queue.pump()
+    queue.pump()
+    updates.assert_called_once()
+    assert items[1].retry_at == 160
+    assert list(queue.workers) == [items[0].id]
+
+
+def test_retry_status_countdown_details_and_filter_are_visible(tray_window, monkeypatch):
+    window, _ = tray_window
+    clock = {"now": 100.0}
+    monkeypatch.setattr("yayd.queue.time.time", lambda: clock["now"])
+    first = window.queue.items[0]
+    window.queue.workers[first.id].finish("Failed", BOT_ERROR)
+    window.table.selectRow(0)
+    assert window.model.index(0, 1).data() == "Retry scheduled"
+    assert window.model.index(0, 4).data() == "Retry in 0:05:00"
+    assert "Automatic retry scheduled for:" in window.detail.text()
+    assert "1 retries scheduled" in window.statusBar().currentMessage()
+    clock["now"] = 101
+    window.queue.pump()
+    assert window.model.index(0, 4).data() == "Retry in 0:04:59"
+    window.filter.setCurrentText("Retry scheduled")
+    assert window.model.rowCount() == 1
+    assert window.model.index(0, 0).data() == first.title
+
+
+@pytest.mark.parametrize("action", ["Resume / Retry", "Pause", "Cancel", "Remove"])
+def test_scheduled_retry_context_menu_actions_are_enabled(tray_window, action):
+    window, _ = tray_window
+    first = window.queue.items[0]
+    window.queue.workers[first.id].finish("Failed", BOT_ERROR)
+    point = window.table.visualRect(window.model.index(0, 0)).center()
+
+    def inspect_menu(menu, _):
+        actions = {item.text(): item for item in menu.actions() if not item.isSeparator()}
+        assert actions[action].isEnabled()
+        assert not actions["Item settings"].isEnabled()
+
+    with context_menu_exec(inspect_menu):
+        window.table.customContextMenuRequested.emit(point)

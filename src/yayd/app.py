@@ -1,6 +1,8 @@
 import argparse
+import math
 import sys
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -171,7 +173,7 @@ class SettingsDialog(QDialog):
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Global settings")
-        self.resize(620, 320)
+        self.resize(620, 370)
         form = QFormLayout(self)
         self.destination = DestinationField(settings.destination)
         self.quality = quality_combo(settings.height)
@@ -187,13 +189,22 @@ class SettingsDialog(QDialog):
             "Wait before starting new queued downloads after each completed download. "
             "Already-running downloads continue. 0 disables the pause."
         )
+        self.failover_cooldown_seconds = QSpinBox()
+        self.failover_cooldown_seconds.setRange(30, 86400)
+        self.failover_cooldown_seconds.setSuffix(" seconds")
+        self.failover_cooldown_seconds.setValue(settings.failover_cooldown_seconds)
+        self.failover_cooldown_seconds.setToolTip(
+            "Wait before automatically retrying a YouTube 'not a bot' failure. "
+            "New queue starts wait too; running downloads continue. Other failures are not retried."
+        )
         form.addRow("Default destination", self.destination)
         form.addRow("Maximum quality", self.quality)
         form.addRow("Concurrent downloads", self.concurrent)
         form.addRow("Pause after download", self.pause_seconds)
+        form.addRow("Failover Cooldown", self.failover_cooldown_seconds)
         self.note = QLabel(
             "Quality and destination defaults apply to new items only. "
-            "Concurrency and pause apply to the whole queue.\n"
+            "Concurrency and both cooldowns apply to the whole queue.\n"
             "Best video + audio are merged into MKV. Lower quality is used if needed."
         )
         self.note.setWordWrap(True)
@@ -213,6 +224,7 @@ class SettingsDialog(QDialog):
                 self.quality.currentData(),
                 self.concurrent.value(),
                 self.pause_seconds.value(),
+                self.failover_cooldown_seconds.value(),
             )
             self.accept()
         except (OSError, ValueError) as exc:
@@ -463,16 +475,25 @@ class DownloadModel(QAbstractTableModel):
                     "Failed": "#ff8383",
                     "Downloading": "#62b5ff",
                     "Paused": "#e8bd6f",
+                    "Retry scheduled": "#e8bd6f",
                 }.get(item.status, "#aab9cd")
             )
         if role != Qt.ItemDataRole.DisplayRole:
             return None
+        eta = eta_text(item.eta)
+        if item.status == "Retry scheduled" and item.retry_at is not None:
+            waiting = [entry for entry in self.queue.items if entry.status == "Retry scheduled"]
+            delay = max(
+                max(entry.retry_at for entry in waiting) - time.time(),
+                self.queue.success_wait_seconds(),
+            )
+            eta = f"Retry in {eta_text(math.ceil(delay))}" if delay > 0 else "Waiting"
         return [
             item.title,
             item.status,
             item.percent,
             f"{bytes_text(item.speed)}/s" if item.speed else "-",
-            eta_text(item.eta),
+            eta,
             dict((value, label) for label, value in QUALITIES)[item.height],
             item.actual_quality or "-",
             datetime.fromisoformat(item.created).astimezone().strftime("%Y-%m-%d %H:%M"),
@@ -553,7 +574,7 @@ class MainWindow(QMainWindow):
         self.settings_button = QPushButton("Settings")
         self.settings_button.setIcon(toolbar_icon("settings"))
         self.settings_button.setToolTip(
-            "Global defaults, concurrent downloads and pause after download."
+            "Global defaults, concurrent downloads, success cooldown and Failover Cooldown."
         )
         for button, callback in [
             (self.add_link_button, self.add_link),
@@ -577,6 +598,7 @@ class MainWindow(QMainWindow):
                 "Paused",
                 "Completed",
                 "Failed",
+                "Retry scheduled",
                 "Cancelled",
             ]
         )
@@ -597,7 +619,7 @@ class MainWindow(QMainWindow):
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setDefaultSectionSize(42)
         self.table.verticalHeader().hide()
-        for column, width in enumerate([340, 110, 140, 110, 90, 145, 100, 160, 300]):
+        for column, width in enumerate([340, 110, 140, 110, 140, 145, 100, 160, 300]):
             self.table.setColumnWidth(column, width)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.clicked.connect(self.clicked)
@@ -646,6 +668,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"{len(self.queue.items)} items  |  {counts.get('Downloading', 0)} downloading  |  "
             f"{counts.get('Completed', 0)} completed  |  {counts.get('Failed', 0)} failed  |  "
+            f"{counts.get('Retry scheduled', 0)} retries scheduled  |  "
             f"{bytes_text(speed)}/s"
         )
         self.details()
@@ -667,7 +690,16 @@ class MainWindow(QMainWindow):
         item = next(item for item in self.queue.items if item.id in ids)
         self.detail.setText(
             f"{item.title}\n{item.url}\nDestination: {item.destination}\n"
-            f"File: {item.filename or '-'}" + (f"\nError: {item.error}" if item.error else "")
+            f"File: {item.filename or '-'}"
+            + (f"\nError: {item.error}" if item.error else "")
+            + (
+                "\nAutomatic retry scheduled for: "
+                + datetime.fromtimestamp(item.retry_at, timezone.utc)
+                .astimezone()
+                .strftime("%Y-%m-%d %H:%M:%S %Z")
+                if item.retry_at is not None
+                else ""
+            )
         )
 
     def clicked(self, index):
@@ -684,6 +716,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             if self.queue.save(dialog.value):
                 self.queue.settings = dialog.value
+                self.refresh()
 
     def item_context_menu(self, position):
         index = self.table.indexAt(position)
@@ -696,11 +729,13 @@ class MainWindow(QMainWindow):
         if not items:
             return
         resumable = any(
-            item.id not in self.queue.workers and item.status in {"Paused", "Failed", "Cancelled"}
+            item.id not in self.queue.workers
+            and item.status in {"Paused", "Failed", "Cancelled", "Retry scheduled"}
             for item in items
         )
         pausable = any(
-            item.status == "Queued" or (item.status in ACTIVE and item.id in self.queue.workers)
+            item.status in {"Queued", "Retry scheduled"}
+            or (item.status in ACTIVE and item.id in self.queue.workers)
             for item in items
         )
         removable = any(item.id not in self.queue.workers for item in items)
@@ -748,6 +783,8 @@ class MainWindow(QMainWindow):
         dialog.layout().labelForField(dialog.concurrent).hide()
         dialog.pause_seconds.hide()
         dialog.layout().labelForField(dialog.pause_seconds).hide()
+        dialog.failover_cooldown_seconds.hide()
+        dialog.layout().labelForField(dialog.failover_cooldown_seconds).hide()
         dialog.note.setText(
             "Changes apply to the selected items only.\n"
             "Best video + audio are merged into MKV. Lower quality is used if needed."
@@ -896,10 +933,20 @@ def main():
                     status="Completed",
                     percent=100,
                 )
+                retry = Download(
+                    "Retry smoke test",
+                    "https://youtu.be/retry",
+                    directory,
+                    720,
+                    status="Retry scheduled",
+                    error="ERROR: [youtube] retry: Sign in to confirm you're not a bot.",
+                    bot_check_at=time.time(),
+                )
+                retry.retry_at = retry.bot_check_at + 300
                 try:
-                    store.save(Settings(directory), [item])
+                    store.save(Settings(directory), [item, retry])
                     store.close()
-                    if store.load() != (Settings(directory), [item]):
+                    if store.load() != (Settings(directory), [item, retry]):
                         return 1
                     window = MainWindow(store)
                     try:
@@ -914,12 +961,18 @@ def main():
                             ]
                         ):
                             return 1
+                        settings = SettingsDialog(window.queue.settings, window)
+                        if (
+                            settings.failover_cooldown_seconds.value() != 300
+                            or "Retry in" not in window.model.index(1, 4).data()
+                        ):
+                            return 1
                     finally:
                         window.tray.hide()
                         window.hide()
                         window.queue.shutdown()
                         window.deleteLater()
-                    store.remove({item.id})
+                    store.remove({item.id, retry.id})
                     store.close()
                     if store.load()[1]:
                         return 1

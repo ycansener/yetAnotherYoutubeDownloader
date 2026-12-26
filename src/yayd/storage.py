@@ -1,9 +1,12 @@
 import json
+import math
 import sqlite3
+import time
 from dataclasses import asdict, fields
+from datetime import datetime, timezone
 from pathlib import Path
 
-from yayd.domain import ACTIVE, QUALITIES, Download, Settings
+from yayd.domain import ACTIVE, QUALITIES, Download, Settings, is_youtube_bot_check
 
 DOWNLOAD_COLUMNS = tuple(field.name for field in fields(Download))
 DOWNLOAD_UPSERT = (
@@ -13,11 +16,12 @@ DOWNLOAD_UPSERT = (
     + ", ".join(f"{name} = excluded.{name}" for name in DOWNLOAD_COLUMNS if name != "id")
 )
 SETTINGS_UPSERT = """
-INSERT INTO settings (id, destination, height, concurrent, pause_seconds)
-VALUES (1, ?, ?, ?, ?)
+INSERT INTO settings (id, destination, height, concurrent, pause_seconds, failover_cooldown_seconds)
+VALUES (1, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 destination = excluded.destination, height = excluded.height,
-concurrent = excluded.concurrent, pause_seconds = excluded.pause_seconds
+concurrent = excluded.concurrent, pause_seconds = excluded.pause_seconds,
+failover_cooldown_seconds = excluded.failover_cooldown_seconds
 """
 SCHEMA = (
     """CREATE TABLE settings (
@@ -25,7 +29,9 @@ SCHEMA = (
         destination TEXT NOT NULL,
         height INTEGER NOT NULL,
         concurrent INTEGER NOT NULL CHECK (concurrent BETWEEN 1 AND 8),
-        pause_seconds INTEGER NOT NULL CHECK (pause_seconds BETWEEN 0 AND 3600)
+        pause_seconds INTEGER NOT NULL CHECK (pause_seconds BETWEEN 0 AND 3600),
+        failover_cooldown_seconds INTEGER NOT NULL
+            CHECK (failover_cooldown_seconds BETWEEN 30 AND 86400)
     )""",
     """CREATE TABLE downloads (
         id TEXT PRIMARY KEY NOT NULL,
@@ -40,7 +46,9 @@ SCHEMA = (
         created TEXT NOT NULL,
         error TEXT NOT NULL,
         filename TEXT NOT NULL,
-        actual_quality TEXT NOT NULL
+        actual_quality TEXT NOT NULL,
+        retry_at REAL,
+        bot_check_at REAL
     )""",
 )
 
@@ -59,6 +67,31 @@ class Store:
             raise ValueError("Invalid saved concurrency.")
         if type(settings.pause_seconds) is not int or not 0 <= settings.pause_seconds <= 3600:
             raise ValueError("Invalid saved download pause.")
+        if (
+            type(settings.failover_cooldown_seconds) is not int
+            or not 30 <= settings.failover_cooldown_seconds <= 86400
+        ):
+            raise ValueError("Invalid saved failover cooldown.")
+
+    @staticmethod
+    def validate_retry(item):
+        for value in (item.retry_at, item.bot_check_at):
+            if value is not None and (
+                type(value) not in {int, float} or not math.isfinite(value) or value < 0
+            ):
+                raise ValueError("Invalid saved retry timestamp.")
+            if value is not None:
+                try:
+                    datetime.fromtimestamp(value, timezone.utc).astimezone()
+                except (OverflowError, OSError, ValueError) as exc:
+                    raise ValueError("Invalid saved retry timestamp.") from exc
+        if item.status == "Retry scheduled" and (
+            item.retry_at is None
+            or item.bot_check_at is None
+            or item.retry_at < item.bot_check_at + 30
+            or not is_youtube_bot_check(item.error)
+        ):
+            raise ValueError("Invalid saved bot-check retry.")
 
     def legacy_state(self):
         if not self.legacy_path.exists():
@@ -70,6 +103,9 @@ class Store:
 
     @staticmethod
     def write_items(connection, items):
+        items = list(items)
+        for item in items:
+            Store.validate_retry(item)
         connection.executemany(
             DOWNLOAD_UPSERT,
             [tuple(getattr(item, name) for name in DOWNLOAD_COLUMNS) for item in items],
@@ -84,7 +120,7 @@ class Store:
         connection.row_factory = sqlite3.Row
         try:
             version = connection.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {0, 1}:
+            if version not in {0, 1, 2}:
                 raise ValueError("Unsupported saved database version.")
             if version == 0:
                 if connection.execute(
@@ -99,7 +135,22 @@ class Store:
                         connection.execute(statement)
                     connection.execute(SETTINGS_UPSERT, tuple(asdict(settings).values()))
                     self.write_items(connection, items)
-                    connection.execute("PRAGMA user_version = 1")
+                    connection.execute("PRAGMA user_version = 2")
+                    connection.commit()
+                except Exception:
+                    connection.rollback()
+                    raise
+            elif version == 1:
+                connection.execute("BEGIN IMMEDIATE")
+                try:
+                    connection.execute(
+                        "ALTER TABLE settings ADD COLUMN failover_cooldown_seconds INTEGER "
+                        "NOT NULL DEFAULT 300 "
+                        "CHECK (failover_cooldown_seconds BETWEEN 30 AND 86400)"
+                    )
+                    connection.execute("ALTER TABLE downloads ADD COLUMN retry_at REAL")
+                    connection.execute("ALTER TABLE downloads ADD COLUMN bot_check_at REAL")
+                    connection.execute("PRAGMA user_version = 2")
                     connection.commit()
                 except Exception:
                     connection.rollback()
@@ -127,13 +178,29 @@ class Store:
                 )
             ]
             recovered = []
+            restored_bot_failure = False
             for item in items:
+                self.validate_retry(item)
+                if item.status == "Failed" and is_youtube_bot_check(item.error):
+                    item.status = "Retry scheduled"
+                    item.bot_check_at = time.time()
+                    item.retry_at = item.bot_check_at + settings.failover_cooldown_seconds
+                    restored_bot_failure = True
+                    recovered.append(item)
                 if item.status in ACTIVE or item.speed or item.eta is not None:
                     if item.status in ACTIVE:
                         item.status = "Paused"
                     item.speed = 0
                     item.eta = None
                     recovered.append(item)
+            if restored_bot_failure:
+                waiting = [item for item in items if item.status == "Retry scheduled"]
+                deadline = (
+                    max(item.bot_check_at for item in waiting) + settings.failover_cooldown_seconds
+                )
+                for item in waiting:
+                    item.retry_at = deadline
+                recovered.extend(waiting)
             if recovered:
                 with connection:
                     self.write_items(connection, recovered)

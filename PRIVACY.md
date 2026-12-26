@@ -16,7 +16,8 @@ It does not automatically check for or install updates.
 
 The app saves a local SQLite database containing video titles and URLs,
 download destinations and filenames, quality settings, item identifiers,
-creation dates, statuses, progress and error details. It also stores a revision
+creation dates, statuses, progress, bot-check failure/retry timestamps and error
+details. It also stores a revision
 identifier for the legal notice you acknowledged in Qt's per-user settings.
 There is no signature, identity verification or server-side acceptance record.
 
@@ -55,6 +56,13 @@ media to a developer-operated conversion service. Build scripts, unlike the
 runtime app, contact package and source hosts to prepare distributions.
 
 ## Retention and deletion
+
+Recognized YouTube bot-check failures can be retried automatically after the
+configured Failover Cooldown. Retry deadlines are saved locally and survive
+restarts; old saved bot-check failures receive a fresh cooldown when loaded.
+These retries contact the same external services described above. Other failures
+are not automatically retried. Pause, Cancel, Remove or confirmed Shutdown stops
+the affected scheduled retries.
 
 Closing the window with **X** keeps the app running in the system tray, including
 ongoing and queued downloads. Confirming **Shutdown** cancels those downloads but

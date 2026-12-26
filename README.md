@@ -65,7 +65,8 @@ No codec, patent or royalty clearance is implied by bundling it.
 1. Read the first-use risk notice and linked documents. Check the acknowledgment
    to continue, or choose **Exit**; no downloads start before acknowledgment.
 2. Open **Settings** (gear icon) to choose a default destination, maximum quality and
-   concurrent download count (1-8) and **Pause after download** (0-3600 seconds).
+   concurrent download count (1-8), **Pause after download** (0-3600 seconds) and
+   **Failover Cooldown** (30-86400 seconds, default 300 / 5 minutes).
 3. Click the green **Add Link** button (link icon), enter a YouTube video or
    playlist URL, and **Fetch videos**.
 4. Check the videos you want. Each row has its own quality selector; use
@@ -106,6 +107,9 @@ cancelled and can be resumed manually.
 Existing `state.json` data is imported automatically once, with the original
 file preserved as a backup. Subsequent starts use SQLite exclusively, so removed
 items are not reimported. Invalid saved data is reported, never silently replaced.
+Older SQLite databases are upgraded transactionally without clearing history.
+Older application builds cannot open the upgraded database; use the updated app
+and shut down other instances before upgrading.
 
 ## Quality options
 
@@ -151,6 +155,24 @@ streams are needed; unknown estimates display `-`.
 - Pause/cancel are cooperative, including during metadata requests or FFmpeg
   processing; they may wait for the current operation to reach a safe boundary.
   Resume reuses yt-dlp partial files when available.
+- **Failover Cooldown** is separate from the successful-download cooldown.
+  Only YouTube's recognized **"Sign in to confirm you're not a bot"** failure
+  schedules an automatic retry. The item becomes **Retry scheduled**, with a
+  countdown in ETA and the retry date in its details. Other failures stay
+  **Failed**, including generic HTTP 429 errors, age/private-video restrictions,
+  missing formats and network/disk errors; they require manual intervention.
+  New queue starts wait during failover cooldown; running downloads continue.
+  Further bot failures restart the wait for all scheduled retries. Due retries
+  take priority and run one at a time before normal queue scheduling resumes.
+  The successful-download cooldown is still honored after successful retries.
+  Changing Failover Cooldown recalculates pending deadlines from the latest
+  recorded bot failure. Deadlines persist across crashes/restarts; old saved bot
+  failures get a fresh cooldown when loaded. Wall-clock changes affect deadlines.
+  Bot retries continue at the configured interval until success, a different
+  failure, or explicit **Pause**, **Cancel**, **Remove** or **Shutdown**.
+  **Resume / Retry** manually overrides a selected item's scheduled wait, unless
+  another scheduled retry still holds the queue. This waits and retries; it does
+  not solve CAPTCHA or guarantee anonymous access.
 - Cancelling an item never deletes downloaded or partial files. **Remove** keeps
   files by default, but can permanently delete the recorded media file and
   item-specific media/partial files in the current destination. It never deletes

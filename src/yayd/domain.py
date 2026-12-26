@@ -1,3 +1,4 @@
+import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +18,18 @@ QUALITIES = [
     ("4320p (8K)", 4320),
 ]
 ACTIVE = {"Preparing", "Downloading", "Merging"}
+
+
+def is_youtube_bot_check(error: str) -> bool:
+    message = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", error).casefold()
+    message = " ".join(message.replace("\u2019", "'").replace("\u2018", "'").split())
+    return bool(
+        re.match(
+            r"^(?:error:\s*)?(?:\[youtube(?::[\w-]+)?\]\s*[\w-]+:\s*)?"
+            r"sign in to confirm (?:you're|you are) not a bot\b",
+            message,
+        )
+    )
 
 
 def youtube_url(value: str) -> str:
@@ -71,6 +84,7 @@ class Settings:
     height: int = 1080
     concurrent: int = 2
     pause_seconds: int = 0
+    failover_cooldown_seconds: int = 300
 
 
 @dataclass
@@ -88,6 +102,8 @@ class Download:
     error: str = ""
     filename: str = ""
     actual_quality: str = ""
+    retry_at: float | None = None
+    bot_check_at: float | None = None
 
     def serialize(self):
         return asdict(self)
