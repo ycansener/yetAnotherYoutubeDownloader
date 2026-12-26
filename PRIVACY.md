@@ -1,6 +1,6 @@
 # Privacy notice
 
-**Effective date: 25 December 2026**
+**Effective date: 26 December 2026**
 
 This notice describes the current public, open-source desktop POC. It does not
 describe independently modified versions, third-party websites or services.
@@ -52,6 +52,12 @@ media to a developer-operated conversion service. Build scripts, unlike the
 runtime app, contact package and source hosts to prepare distributions.
 
 ## Retention and deletion
+
+Closing the window with **X** keeps the app running in the system tray, including
+ongoing and queued downloads. Confirming **Shutdown** cancels those downloads and
+clears all saved queue records; global settings and the legal acknowledgment remain.
+Downloaded and partial media files are not deleted. Cancelling the shutdown
+confirmation leaves the app and queue unchanged.
 
 Removing a queue item removes its saved queue record after the next successful
 save; it does not delete media or partial files. Close the app before deleting

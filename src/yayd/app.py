@@ -10,7 +10,7 @@ from PySide6.QtCore import (
     QTimer,
     QUrl,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -23,12 +23,14 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
     QSpinBox,
     QSplitter,
     QStyledItemDelegate,
+    QSystemTrayIcon,
     QTableView,
     QTableWidget,
     QTableWidgetItem,
@@ -455,6 +457,19 @@ class MainWindow(QMainWindow):
         self.queue = Queue(store, settings, items, self)
         self.queue.storage_error.connect(self.storage_error)
         self.pending_close = False
+        self.shutdown_action = QAction("Shutdown", self)
+        self.shutdown_action.setMenuRole(QAction.MenuRole.QuitRole)
+        self.shutdown_action.triggered.connect(self.request_shutdown)
+        self.menuBar().addMenu("Application").addAction(self.shutdown_action)
+        self.tray_menu = QMenu(self)
+        self.tray_menu.addAction("Restore", self.restore_window)
+        self.tray_menu.addSeparator()
+        self.tray_menu.addAction(self.shutdown_action)
+        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray.setToolTip("Yet Another YouTube Downloader")
+        self.tray.setContextMenu(self.tray_menu)
+        self.tray.activated.connect(self.tray_activated)
+        self.tray.show()
         root = QWidget()
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
@@ -663,23 +678,79 @@ class MainWindow(QMainWindow):
         if item:
             QDesktopServices.openUrl(QUrl.fromLocalFile(item.destination))
 
+    def restore_window(self):
+        if self.pending_close:
+            return
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def tray_activated(self, reason):
+        if reason in (
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+            QSystemTrayIcon.ActivationReason.Trigger,
+        ):
+            self.restore_window()
+
+    def request_shutdown(self):
+        if self.pending_close:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Shutdown",
+                "Ongoing and upcoming downloads will be cancelled, and the entire download "
+                "queue will be cleared.\n\nDownloaded and partial files will not be deleted.\n\n"
+                "Shut down the application?",
+                QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            != QMessageBox.StandardButton.Ok
+        ):
+            return
+        self.pending_close = True
+        if not self.queue.cancel_and_clear():
+            self.pending_close = False
+            return
+        self.setEnabled(False)
+        self.statusBar().showMessage("Cancelling downloads safely before shutting down...")
+        self.tray.setToolTip("YAYD - cancelling downloads and shutting down...")
+        self.close()
+
     def closeEvent(self, event):
+        if self.pending_close and not self.queue.closing:
+            event.ignore()
+            return
+        if not self.pending_close:
+            event.ignore()
+            if QSystemTrayIcon.isSystemTrayAvailable():
+                self.hide()
+                self.tray.showMessage(
+                    "YAYD is still running",
+                    "The app is still running in the system tray. Downloads will continue. "
+                    "Double-click the tray icon to restore the window.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    4000,
+                )
+            else:
+                self.restore_window()
+                QMessageBox.information(
+                    self,
+                    "System tray unavailable",
+                    "This desktop does not provide a system tray. The window will stay open. "
+                    "Use Application > Shutdown to exit.",
+                )
+            return
         if self.queue.workers:
-            if not self.pending_close:
-                self.pending_close = True
-                self.queue.shutdown()
-                self.setEnabled(False)
-                self.statusBar().showMessage("Pausing downloads safely before closing...")
             event.ignore()
             QTimer.singleShot(250, self.close)
             return
-        if not self.queue.save():
-            self.pending_close = False
-            self.setEnabled(True)
-            event.ignore()
-            return
-        self.queue.timer.stop()
+        self.tray.hide()
         event.accept()
+        QApplication.instance().quit()
 
 
 def main():
@@ -729,7 +800,6 @@ def main():
         QMessageBox.critical(None, "Cannot load saved queue", str(exc))
         return 1
     window.show()
-    application.setQuitOnLastWindowClosed(True)
     return application.exec()
 
 

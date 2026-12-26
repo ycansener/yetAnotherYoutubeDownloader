@@ -1,8 +1,9 @@
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import QDialog
+from PySide6.QtGui import QCloseEvent
+from PySide6.QtWidgets import QDialog, QMessageBox, QSystemTrayIcon
 
 from yayd.app import AddDialog, MainWindow, SettingsDialog
 from yayd.domain import Download, Settings
@@ -260,4 +261,180 @@ def test_native_window_progress_filter_and_title_action(app, tmp_path):
     assert window.model.rowCount() == 0
     window.filter.setCurrentText("All")
     assert window.model.rowCount() == 1
+    window.tray.hide()
+    window.hide()
+    window.queue.shutdown()
+    window.deleteLater()
+
+
+@pytest.fixture
+def tray_window(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: True)
+    monkeypatch.setattr("yayd.app.QTimer.singleShot", lambda *_: None)
+    quit_app = Mock()
+    monkeypatch.setattr(app, "quit", quit_app)
+    previous_quit_policy = app.quitOnLastWindowClosed()
+    app.setQuitOnLastWindowClosed(False)
+    items = [
+        Download("Active", "https://youtu.be/active", str(tmp_path), 720, status="Paused"),
+        Download("Upcoming", "https://youtu.be/upcoming", str(tmp_path), 720, status="Paused"),
+        Download("History", "https://youtu.be/history", str(tmp_path), 720, status="Completed"),
+    ]
+    store = Store(tmp_path)
+    store.save(Settings(str(tmp_path), 1080, 1, 17), items)
+    window = MainWindow(store)
+    window.queue.timer.stop()
+    window.queue.worker_factory = FakeWorker
+    for item in window.queue.items[:2]:
+        item.status = "Queued"
+    window.queue.pump()
+    window.show()
+    app.processEvents()
+    yield window, quit_app
+    window.tray.hide()
+    window.hide()
+    window.queue.shutdown()
+    window.deleteLater()
+    app.setQuitOnLastWindowClosed(previous_quit_policy)
+
+
+@pytest.mark.parametrize("close_action", ["window", "taskbar"])
+def test_window_close_hides_to_tray_notifies_and_keeps_downloads_running(
+    app, tray_window, close_action
+):
+    window, quit_app = tray_window
+    worker = next(iter(window.queue.workers.values()))
+    ids = [item.id for item in window.queue.items]
+    with patch.object(window.tray, "showMessage") as notification:
+        if close_action == "window":
+            window.close()
+        else:
+            event = QCloseEvent()
+            app.sendEvent(window, event)
+            assert not event.isAccepted()
+        assert not window.isVisible()
+        assert window.tray.isVisible()
+        assert worker.stopped is None
+        assert [item.id for item in window.queue.items] == ids
+        assert not window.queue.closing
+        assert not window.pending_close
+        quit_app.assert_not_called()
+        notification.assert_called_once()
+        assert "still running" in notification.call_args.args[1]
+        assert notification.call_args.args[3] == 4000
+
+
+@pytest.mark.parametrize(
+    "reason,restored",
+    [
+        (QSystemTrayIcon.ActivationReason.DoubleClick, True),
+        (QSystemTrayIcon.ActivationReason.Trigger, True),
+        (QSystemTrayIcon.ActivationReason.Context, False),
+    ],
+)
+def test_tray_activation_restores_without_shutting_down(tray_window, reason, restored):
+    window, quit_app = tray_window
+    window.hide()
+    window.tray.activated.emit(reason)
+    assert window.isVisible() == restored
+    assert not window.queue.closing
+    quit_app.assert_not_called()
+
+
+def test_cancel_shutdown_leaves_the_queue_and_workers_unchanged(tray_window):
+    window, quit_app = tray_window
+    ids = [item.id for item in window.queue.items]
+    worker = next(iter(window.queue.workers.values()))
+    assert window.tray.contextMenu().actions()[-1] == window.shutdown_action
+    with patch(
+        "yayd.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Cancel
+    ) as ask:
+        window.shutdown_action.trigger()
+    assert "Ongoing and upcoming downloads will be cancelled" in ask.call_args.args[2]
+    assert ask.call_args.args[-2] == (
+        QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
+    )
+    assert ask.call_args.args[-1] == QMessageBox.StandardButton.Cancel
+    assert [item.id for item in window.queue.items] == ids
+    assert worker.stopped is None
+    assert not window.pending_close
+    assert not window.queue.closing
+    quit_app.assert_not_called()
+
+
+def test_confirmed_shutdown_cancels_clears_persists_and_waits_for_workers(tray_window, tmp_path):
+    window, quit_app = tray_window
+    worker = next(iter(window.queue.workers.values()))
+    media = tmp_path / "download.part"
+    media.write_bytes(b"keep this partial download")
+    with patch("yayd.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Ok):
+        window.shutdown_action.trigger()
+    assert worker.stopped == "Cancelled"
+    assert window.pending_close
+    assert window.queue.closing
+    assert window.queue.items == []
+    assert window.queue.store.load() == (window.queue.settings, [])
+    assert media.read_bytes() == b"keep this partial download"
+    quit_app.assert_not_called()
+    worker.finish("Cancelled")
     window.close()
+    assert not window.tray.isVisible()
+    assert window.queue.store.load() == (window.queue.settings, [])
+    quit_app.assert_called_once()
+
+
+def test_shutdown_is_aborted_when_the_cleared_queue_cannot_be_saved(tray_window):
+    window, quit_app = tray_window
+    ids = [item.id for item in window.queue.items]
+    worker = next(iter(window.queue.workers.values()))
+
+    def close_during_error(*_):
+        worker.finish("Completed")
+        window.close()
+
+    with (
+        patch("yayd.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Ok),
+        patch("yayd.app.QMessageBox.critical", side_effect=close_during_error) as error,
+        patch.object(window.queue.store, "save", side_effect=[OSError("Disk unavailable"), None]),
+    ):
+        window.request_shutdown()
+    error.assert_called_once()
+    assert [item.id for item in window.queue.items] == ids
+    assert worker.stopped is None
+    assert not window.pending_close
+    assert not window.queue.closing
+    assert window.isVisible()
+    quit_app.assert_not_called()
+
+
+def test_no_tray_keeps_window_accessible_with_shutdown_menu(tray_window, monkeypatch):
+    window, quit_app = tray_window
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: False)
+    with patch("yayd.app.QMessageBox.information") as information:
+        window.close()
+    assert window.isVisible()
+    assert not window.queue.closing
+    information.assert_called_once()
+    assert "Application > Shutdown" in information.call_args.args[2]
+    quit_app.assert_not_called()
+
+
+def test_clear_shutdown_handles_workers_finishing_during_cancellation(app, tmp_path):
+    class ImmediateStopWorker(FakeWorker):
+        def stop(self, status="Paused"):
+            super().stop(status)
+            self.finish(status)
+
+    items = [Download(f"Video {i}", f"https://youtu.be/{i}", str(tmp_path), 720) for i in range(2)]
+    queue = Queue(
+        Store(tmp_path),
+        Settings(str(tmp_path), concurrent=2),
+        items,
+        worker_factory=ImmediateStopWorker,
+    )
+    queue.timer.stop()
+    queue.pump()
+    assert queue.cancel_and_clear()
+    assert not queue.workers
+    assert queue.items == []
+    assert queue.store.load() == (queue.settings, [])

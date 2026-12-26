@@ -25,6 +25,7 @@ packaged for Windows, macOS and Linux.
 - Per-item quality/destination settings and global defaults; local and network folders.
 - Status, progress, speed, ETA, actual quality and creation date, with clickable titles.
 - Concurrent downloads, pause/resume/retry/cancel, filtering and saved queue recovery.
+- Close-to-tray background operation, tray restore and confirmed shutdown.
 - First-use risk acknowledgment before the queue starts, and an **About & legal**
   viewer containing bundled legal documents and dependency notices offline.
 
@@ -72,6 +73,17 @@ No codec, patent or royalty clearance is implied by bundling it.
 5. Select queue rows to pause, resume/retry, cancel, or open their destination.
    Click a video's title to open its YouTube page in the default browser.
    Pause an item before changing its settings.
+6. Clicking **X** hides the window and removes it from the taskbar; downloads
+   continue in the system tray. Closing through the taskbar works the same way.
+   A brief tray notification explains that the app is still running
+   (notification delivery depends on your OS settings).
+   Double-click the tray icon to restore the window.
+   Right-click it and choose **Shutdown** to exit. The **OK / Cancel** confirmation
+   warns that ongoing/upcoming downloads will be cancelled and the entire queue
+   cleared. **Cancel** changes nothing; **OK** cancels workers safely, clears the
+   saved queue and exits. Downloaded and partial files are never deleted.
+   **Application > Shutdown** provides the same action if your desktop has no tray;
+   on such desktops, **X** keeps the window open rather than hiding an inaccessible app.
 
 The queue displays title, status, completion percentage, speed, ETA, configured
 and actual quality, creation time, and destination. Filter by title or status.

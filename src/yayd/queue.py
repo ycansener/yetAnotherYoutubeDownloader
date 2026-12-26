@@ -114,11 +114,22 @@ class Queue(QObject):
         self.save()
         self.updated.emit()
 
-    def shutdown(self):
+    def cancel_and_clear(self):
+        try:
+            self.store.save(self.settings, [])
+        except OSError as exc:
+            self.storage_error.emit(str(exc))
+            return False
+        self.items.clear()
+        self.shutdown(cancel=True)
+        self.updated.emit()
+        return True
+
+    def shutdown(self, cancel=False):
         self.closing = True
         self.timer.stop()
-        for worker in self.workers.values():
-            worker.stop()
+        for worker in list(self.workers.values()):
+            worker.stop("Cancelled" if cancel else "Paused")
         return not self.workers
 
     def idle(self):
