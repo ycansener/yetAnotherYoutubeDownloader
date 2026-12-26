@@ -79,17 +79,26 @@ No codec, patent or royalty clearance is implied by bundling it.
    (notification delivery depends on your OS settings).
    Double-click the tray icon to restore the window.
    Right-click it and choose **Shutdown** to exit. The **OK / Cancel** confirmation
-   warns that ongoing/upcoming downloads will be cancelled and the entire queue
-   cleared. **Cancel** changes nothing; **OK** cancels workers safely, clears the
-   saved queue and exits. Downloaded and partial files are never deleted.
+   warns that ongoing/upcoming downloads will be cancelled. **Cancel** changes
+   nothing; **OK** cancels workers safely and exits, keeping the download list.
+   Completed downloads remain until explicitly removed. Downloaded and partial
+   files are never deleted.
    **Application > Shutdown** provides the same action if your desktop has no tray;
    on such desktops, **X** keeps the window open rather than hiding an inaccessible app.
 
 The queue displays title, status, completion percentage, speed, ETA, configured
 and actual quality, creation time, and destination. Filter by title or status.
-Queue items and defaults are saved atomically in Qt's per-user application-data
-directory (`%APPDATA%\YAYD\YetAnotherYoutubeDownloader` on Windows). Interrupted
-downloads return as paused after restart.
+Queue items, progress and defaults are committed transactionally to `state.sqlite3`
+in Qt's per-user application-data directory
+(`%APPDATA%\YAYD\YetAnotherYoutubeDownloader` on Windows). SQLite is included;
+no database installation is needed. Completed downloads stay in the list across
+restarts and shutdowns until you select **Remove**. Interrupted active downloads
+return as paused after restart; downloads cancelled by **Shutdown** remain
+cancelled and can be resumed manually.
+
+Existing `state.json` data is imported automatically once, with the original
+file preserved as a backup. Subsequent starts use SQLite exclusively, so removed
+items are not reimported. Invalid saved data is reported, never silently replaced.
 
 ## Quality options
 

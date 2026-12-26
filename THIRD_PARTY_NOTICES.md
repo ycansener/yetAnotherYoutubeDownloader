@@ -10,6 +10,7 @@ their respective owners; no affiliation or endorsement is claimed.
 | Component | Role | Upstream licensing/source |
 | --- | --- | --- |
 | Python | Runtime | [PSF license and third-party notices](https://docs.python.org/3/license.html) |
+| SQLite | Included local queue/settings database | [Public domain/source](https://sqlite.org/copyright.html) |
 | PySide6 and Shiboken6 | Qt Python bindings | [LGPL-3.0 / GPL alternatives](https://doc.qt.io/qtforpython-6/licenses.html), [source](https://code.qt.io/cgit/pyside/pyside-setup.git/) |
 | Qt Core, Gui, Widgets and Network | Dynamically loaded UI libraries | [Qt licensing](https://www.qt.io/licensing/open-source-lgpl-obligations), [source](https://download.qt.io/archive/qt/) |
 | yt-dlp | Metadata and downloads | [Unlicense/source](https://github.com/yt-dlp/yt-dlp) |

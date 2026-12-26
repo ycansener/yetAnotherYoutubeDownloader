@@ -2,6 +2,7 @@ import argparse
 import sys
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import (
     QAbstractTableModel,
@@ -620,8 +621,8 @@ class MainWindow(QMainWindow):
     def settings(self):
         dialog = SettingsDialog(self.queue.settings, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.queue.settings = dialog.value
-            self.queue.save()
+            if self.queue.save(dialog.value):
+                self.queue.settings = dialog.value
 
     def item_settings(self):
         ids = self.selected_ids()
@@ -702,8 +703,9 @@ class MainWindow(QMainWindow):
             QMessageBox.question(
                 self,
                 "Shutdown",
-                "Ongoing and upcoming downloads will be cancelled, and the entire download "
-                "queue will be cleared.\n\nDownloaded and partial files will not be deleted.\n\n"
+                "Ongoing and upcoming downloads will be cancelled. "
+                "The download list, including completed downloads, will be kept.\n\n"
+                "Downloaded and partial files will not be deleted.\n\n"
                 "Shut down the application?",
                 QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
@@ -712,7 +714,7 @@ class MainWindow(QMainWindow):
         ):
             return
         self.pending_close = True
-        if not self.queue.cancel_and_clear():
+        if not self.queue.cancel_and_save():
             self.pending_close = False
             return
         self.setEnabled(False)
@@ -749,6 +751,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(250, self.close)
             return
         self.tray.hide()
+        self.queue.store.close()
         event.accept()
         QApplication.instance().quit()
 
@@ -772,6 +775,30 @@ def main():
                 return 1
         base_options()
         ffmpeg_path(required=True)
+        try:
+            with TemporaryDirectory(prefix="yayd-storage-smoke-") as directory:
+                store = Store(Path(directory))
+                item = Download(
+                    "Storage smoke test",
+                    "https://youtu.be/smoke",
+                    directory,
+                    720,
+                    status="Completed",
+                    percent=100,
+                )
+                try:
+                    store.save(Settings(directory), [item])
+                    store.close()
+                    if store.load() != (Settings(directory), [item]):
+                        return 1
+                    store.remove({item.id})
+                    store.close()
+                    if store.load()[1]:
+                        return 1
+                finally:
+                    store.close()
+        except (OSError, ValueError):
+            return 1
         dialog = LegalDialog(acknowledge=True)
         for title, filename in DOCUMENTS.items():
             try:

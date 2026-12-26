@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -16,27 +17,39 @@ class Queue(QObject):
         self.workers = {}
         self.worker_factory = worker_factory
         self.closing = False
+        self.storage_blocked = False
         self.last_completed_at = None
         self.timer = QTimer(self)
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.pump)
         self.timer.start()
 
-    def save(self):
+    def storage_failure(self, exc):
+        if not self.storage_blocked:
+            self.storage_blocked = True
+            self.storage_error.emit(str(exc))
+
+    def save(self, settings=None):
         try:
-            self.store.save(self.settings, self.items)
+            self.store.save(settings if settings is not None else self.settings, self.items)
+            self.storage_blocked = False
             return True
         except OSError as exc:
-            self.storage_error.emit(str(exc))
+            self.storage_failure(exc)
             return False
 
     def add(self, items):
+        try:
+            self.store.save(self.settings, items)
+            self.storage_blocked = False
+        except OSError as exc:
+            self.storage_failure(exc)
+            return
         self.items.extend(items)
-        self.save()
         self.updated.emit()
 
     def pump(self):
-        if self.closing:
+        if self.closing or self.storage_blocked:
             return
         for item in self.items:
             if len(self.workers) >= self.settings.concurrent:
@@ -48,34 +61,44 @@ class Queue(QObject):
                 and time.monotonic() - self.last_completed_at < self.settings.pause_seconds
             ):
                 break
+            previous_error = item.error
             item.status = "Preparing"
             item.error = ""
+            if not self.save_item(item):
+                item.status = "Queued"
+                item.error = previous_error
+                break
             worker = self.worker_factory(item, self)
             self.workers[item.id] = worker
             worker.changed.connect(self.change)
             worker.outcome.connect(self.outcome)
             worker.finished.connect(lambda item_id=item.id: self.finished(item_id))
             worker.start()
-            self.save()
             self.updated.emit()
+
+    def save_item(self, item):
+        try:
+            self.store.save_item(item)
+            self.storage_blocked = False
+            return True
+        except OSError as exc:
+            self.storage_failure(exc)
+            return False
 
     def change(self, item_id, values):
         item = next((item for item in self.items if item.id == item_id), None)
         if item:
             for key, value in values.items():
                 setattr(item, key, value)
+            self.save_item(item)
             self.updated.emit()
 
     def outcome(self, item_id, status, error):
+        values = {"status": status, "error": error, "speed": 0, "eta": None}
         if status == "Completed":
             self.last_completed_at = time.monotonic()
-        self.change(
-            item_id,
-            {"status": status, "error": error, "speed": 0, "eta": None},
-        )
-        if status == "Completed":
-            self.change(item_id, {"percent": 100})
-        self.save()
+            values["percent"] = 100
+        self.change(item_id, values)
 
     def finished(self, item_id):
         worker = self.workers.pop(item_id, None)
@@ -108,19 +131,33 @@ class Queue(QObject):
         self.updated.emit()
 
     def remove(self, ids):
-        self.items[:] = [
-            item for item in self.items if item.id not in ids or item.id in self.workers
-        ]
-        self.save()
+        removable = {
+            item.id for item in self.items if item.id in ids and item.id not in self.workers
+        }
+        try:
+            self.store.remove(removable)
+            self.storage_blocked = False
+        except OSError as exc:
+            self.storage_failure(exc)
+            return
+        self.items[:] = [item for item in self.items if item.id not in removable]
         self.updated.emit()
 
-    def cancel_and_clear(self):
+    def cancel_and_save(self):
+        saved_items = [
+            replace(item, status="Cancelled", speed=0, eta=None)
+            if item.status in ACTIVE or item.status == "Queued"
+            else item
+            for item in self.items
+        ]
         try:
-            self.store.save(self.settings, [])
+            self.store.save(self.settings, saved_items)
+            self.storage_blocked = False
         except OSError as exc:
-            self.storage_error.emit(str(exc))
+            self.storage_failure(exc)
             return False
-        self.items.clear()
+        for item, saved in zip(self.items, saved_items, strict=True):
+            item.status, item.speed, item.eta = saved.status, saved.speed, saved.eta
         self.shutdown(cancel=True)
         self.updated.emit()
         return True

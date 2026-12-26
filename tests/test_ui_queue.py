@@ -1,3 +1,4 @@
+import sqlite3
 from unittest.mock import Mock, patch
 
 import pytest
@@ -264,6 +265,7 @@ def test_native_window_progress_filter_and_title_action(app, tmp_path):
     window.tray.hide()
     window.hide()
     window.queue.shutdown()
+    window.queue.store.close()
     window.deleteLater()
 
 
@@ -294,6 +296,7 @@ def tray_window(app, tmp_path, monkeypatch):
     window.tray.hide()
     window.hide()
     window.queue.shutdown()
+    window.queue.store.close()
     window.deleteLater()
     app.setQuitOnLastWindowClosed(previous_quit_policy)
 
@@ -362,7 +365,7 @@ def test_cancel_shutdown_leaves_the_queue_and_workers_unchanged(tray_window):
     quit_app.assert_not_called()
 
 
-def test_confirmed_shutdown_cancels_clears_persists_and_waits_for_workers(tray_window, tmp_path):
+def test_confirmed_shutdown_cancels_retains_history_and_waits_for_workers(tray_window, tmp_path):
     window, quit_app = tray_window
     worker = next(iter(window.queue.workers.values()))
     media = tmp_path / "download.part"
@@ -372,18 +375,18 @@ def test_confirmed_shutdown_cancels_clears_persists_and_waits_for_workers(tray_w
     assert worker.stopped == "Cancelled"
     assert window.pending_close
     assert window.queue.closing
-    assert window.queue.items == []
-    assert window.queue.store.load() == (window.queue.settings, [])
+    assert [item.status for item in window.queue.items] == ["Cancelled", "Cancelled", "Completed"]
+    assert window.queue.store.load() == (window.queue.settings, window.queue.items)
     assert media.read_bytes() == b"keep this partial download"
     quit_app.assert_not_called()
     worker.finish("Cancelled")
     window.close()
     assert not window.tray.isVisible()
-    assert window.queue.store.load() == (window.queue.settings, [])
+    assert window.queue.store.load() == (window.queue.settings, window.queue.items)
     quit_app.assert_called_once()
 
 
-def test_shutdown_is_aborted_when_the_cleared_queue_cannot_be_saved(tray_window):
+def test_shutdown_is_aborted_when_the_retained_queue_cannot_be_saved(tray_window):
     window, quit_app = tray_window
     ids = [item.id for item in window.queue.items]
     worker = next(iter(window.queue.workers.values()))
@@ -419,7 +422,7 @@ def test_no_tray_keeps_window_accessible_with_shutdown_menu(tray_window, monkeyp
     quit_app.assert_not_called()
 
 
-def test_clear_shutdown_handles_workers_finishing_during_cancellation(app, tmp_path):
+def test_retained_shutdown_handles_workers_finishing_during_cancellation(app, tmp_path):
     class ImmediateStopWorker(FakeWorker):
         def stop(self, status="Paused"):
             super().stop(status)
@@ -434,7 +437,130 @@ def test_clear_shutdown_handles_workers_finishing_during_cancellation(app, tmp_p
     )
     queue.timer.stop()
     queue.pump()
-    assert queue.cancel_and_clear()
+    assert queue.cancel_and_save()
     assert not queue.workers
+    assert [item.status for item in queue.items] == ["Cancelled", "Cancelled"]
+    assert queue.store.load() == (queue.settings, queue.items)
+    queue.store.close()
+
+
+def test_queue_commits_progress_completion_and_explicit_removal(app, tmp_path):
+    store = Store(tmp_path)
+    queue = Queue(store, Settings(str(tmp_path)), [], worker_factory=FakeWorker)
+    queue.timer.stop()
+    item = Download("Video", "https://youtu.be/video", str(tmp_path), 720)
+    queue.add([item])
+    queue.pump()
+    worker = queue.workers[item.id]
+    worker.changed.emit(item.id, {"status": "Downloading", "percent": 42, "speed": 1000, "eta": 15})
+    with sqlite3.connect(store.path) as connection:
+        assert connection.execute(
+            "SELECT status, percent, speed, eta FROM downloads WHERE id = ?", (item.id,)
+        ).fetchone() == ("Downloading", 42, 1000, 15)
+    worker.finish("Completed")
+    assert store.load()[1] == [item]
+    queue.remove({item.id})
     assert queue.items == []
-    assert queue.store.load() == (queue.settings, [])
+    store.close()
+    assert store.load()[1] == []
+    queue.shutdown()
+    store.close()
+
+
+def test_completed_download_is_visible_after_shutdown_and_restart_until_removed(
+    app,
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(app, "quit", Mock())
+    previous_policy = app.quitOnLastWindowClosed()
+    app.setQuitOnLastWindowClosed(False)
+    store = Store(tmp_path)
+    item = Download(
+        "Completed video",
+        "https://youtu.be/done",
+        str(tmp_path),
+        720,
+        status="Completed",
+        percent=100,
+        filename="done.mkv",
+        actual_quality="720p",
+    )
+    store.save(Settings(str(tmp_path)), [item])
+    windows = []
+    try:
+        first = MainWindow(store)
+        windows.append(first)
+        first.queue.timer.stop()
+        first.show()
+        with patch("yayd.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Ok):
+            first.request_shutdown()
+        second = MainWindow(Store(tmp_path))
+        windows.append(second)
+        second.queue.timer.stop()
+        second.show()
+        app.processEvents()
+        assert second.model.rowCount() == 1
+        assert second.model.index(0, 0).data() == item.title
+        assert second.model.index(0, 1).data() == "Completed"
+        assert second.model.index(0, 2).data() == 100
+        assert second.queue.items == [item]
+        second.table.selectRow(0)
+        with patch("yayd.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            second.remove()
+        assert second.model.rowCount() == 0
+        second.queue.store.close()
+        assert second.queue.store.load()[1] == []
+    finally:
+        for window in windows:
+            window.tray.hide()
+            window.hide()
+            window.queue.shutdown()
+            window.queue.store.close()
+            window.deleteLater()
+        app.setQuitOnLastWindowClosed(previous_policy)
+
+
+def test_failed_add_or_remove_does_not_change_the_visible_list(app, tmp_path):
+    store = Store(tmp_path)
+    completed = Download(
+        "Done",
+        "https://youtu.be/done",
+        str(tmp_path),
+        720,
+        status="Completed",
+        percent=100,
+    )
+    store.save(Settings(str(tmp_path)), [completed])
+    queue = Queue(store, Settings(str(tmp_path)), [completed], worker_factory=FakeWorker)
+    queue.timer.stop()
+    with patch.object(store, "save", side_effect=OSError("Disk unavailable")):
+        queue.add([Download("New", "https://youtu.be/new", str(tmp_path), 720)])
+    assert queue.items == [completed]
+    with patch.object(store, "remove", side_effect=OSError("Disk unavailable")):
+        queue.remove({completed.id})
+    assert queue.items == [completed]
+    assert store.load()[1] == [completed]
+    queue.shutdown()
+    store.close()
+
+
+def test_failed_preparation_blocks_scheduling_until_a_successful_save(app, tmp_path):
+    store = Store(tmp_path)
+    items = [Download(f"Video {i}", f"https://youtu.be/{i}", str(tmp_path), 720) for i in range(2)]
+    queue = Queue(store, Settings(str(tmp_path)), [], worker_factory=FakeWorker)
+    queue.timer.stop()
+    queue.add(items)
+    errors = []
+    queue.storage_error.connect(errors.append)
+    with patch.object(store, "save_item", side_effect=OSError("Database locked")):
+        queue.pump()
+        queue.pump()
+    assert not queue.workers
+    assert all(item.status == "Queued" for item in items)
+    assert errors == ["Database locked"]
+    assert queue.save()
+    queue.pump()
+    assert len(queue.workers) == 2
+    queue.shutdown()
+    store.close()

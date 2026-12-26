@@ -14,14 +14,17 @@ It does not automatically check for or install updates.
 
 ## Information kept on your device
 
-The app saves a queue/settings file containing video titles and URLs,
+The app saves a local SQLite database containing video titles and URLs,
 download destinations and filenames, quality settings, item identifiers,
 creation dates, statuses, progress and error details. It also stores a revision
 identifier for the legal notice you acknowledged in Qt's per-user settings.
 There is no signature, identity verification or server-side acceptance record.
 
 The queue is kept in Qt's application-data location, normally
-`%APPDATA%\YAYD\YetAnotherYoutubeDownloader\state.json` on Windows. The
+`%APPDATA%\YAYD\YetAnotherYoutubeDownloader\state.sqlite3` on Windows. SQLite may
+also create adjacent `state.sqlite3-wal` and `state.sqlite3-shm` files while the
+app runs. Older `state.json` files are imported once and preserved as a backup;
+later starts do not reimport them. The
 acknowledgment uses the platform's Qt settings store, such as the Windows
 registry or a per-user configuration file. These records are not encrypted by
 YAYD; OS permissions and disk protection determine who can read them.
@@ -54,14 +57,21 @@ runtime app, contact package and source hosts to prepare distributions.
 ## Retention and deletion
 
 Closing the window with **X** keeps the app running in the system tray, including
-ongoing and queued downloads. Confirming **Shutdown** cancels those downloads and
-clears all saved queue records; global settings and the legal acknowledgment remain.
+ongoing and queued downloads. Confirming **Shutdown** cancels those downloads but
+retains the saved list, including completed downloads, global settings and the
+legal acknowledgment. Completed entries remain until explicitly removed.
 Downloaded and partial media files are not deleted. Cancelling the shutdown
 confirmation leaves the app and queue unchanged.
 
-Removing a queue item removes its saved queue record after the next successful
-save; it does not delete media or partial files. Close the app before deleting
-its state file or platform settings. Delete unwanted downloaded files using
+Removing an inactive queue item deletes its database record in a transaction;
+if deletion fails, the item stays in the list. It does not delete media or
+partial files. Database deletion is not secure erasure: SQLite pages, journals,
+the legacy JSON backup and OS backups may still contain old data. To delete all
+local queue data, shut down the app before deleting `state.sqlite3`, any adjacent
+SQLite journal files, and the legacy `state.json` backup. Deleting only the
+database while retaining the legacy backup causes a new migration.
+Delete the platform settings separately to remove the legal acknowledgment.
+Delete unwanted downloaded files using
 your file manager. Network-share retention, OS backups, browser history and
 external-service logs are outside the app's control.
 
