@@ -64,8 +64,15 @@ Downloaded and partial media files are not deleted. Cancelling the shutdown
 confirmation leaves the app and queue unchanged.
 
 Removing an inactive queue item deletes its database record in a transaction;
-if deletion fails, the item stays in the list. It does not delete media or
-partial files. Database deletion is not secure erasure: SQLite pages, journals,
+if deletion fails, the item stays in the list. The confirmation includes an
+unchecked option to permanently delete downloaded files. Without that option,
+media and partial files are kept. With it, the app deletes the recorded media
+file and item-specific media/partial files in the current destination; it does
+not delete directories, unrelated files or files from old destinations.
+Active downloads are skipped. Failed file deletion keeps the affected entry,
+but some files may already have been deleted; a subsequent database failure can
+also leave an entry whose files have been deleted. Deletion is not secure erasure:
+filesystem recovery, SQLite pages, journals,
 the legacy JSON backup and OS backups may still contain old data. To delete all
 local queue data, shut down the app before deleting `state.sqlite3`, any adjacent
 SQLite journal files, and the legacy `state.json` backup. Deleting only the

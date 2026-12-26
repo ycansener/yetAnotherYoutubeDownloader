@@ -73,6 +73,9 @@ No codec, patent or royalty clearance is implied by bundling it.
 5. Select queue rows to pause, resume/retry, cancel, or open their destination.
    Click a video's title to open its YouTube page in the default browser.
    Pause an item before changing its settings.
+   **Remove** asks for confirmation with an unchecked **Also permanently delete
+   downloaded files** option. Leave it unchecked to remove only the list entries;
+   check it to permanently delete their media and matching partial files.
 6. Clicking **X** hides the window and removes it from the taskbar; downloads
    continue in the system tray. Closing through the taskbar works the same way.
    A brief tray notification explains that the app is still running
@@ -81,8 +84,8 @@ No codec, patent or royalty clearance is implied by bundling it.
    Right-click it and choose **Shutdown** to exit. The **OK / Cancel** confirmation
    warns that ongoing/upcoming downloads will be cancelled. **Cancel** changes
    nothing; **OK** cancels workers safely and exits, keeping the download list.
-   Completed downloads remain until explicitly removed. Downloaded and partial
-   files are never deleted.
+   Completed downloads remain until explicitly removed. Shutdown does not delete
+   downloaded or partial files.
    **Application > Shutdown** provides the same action if your desktop has no tray;
    on such desktops, **X** keeps the window open rather than hiding an inaccessible app.
 
@@ -144,7 +147,13 @@ streams are needed; unknown estimates display `-`.
 - Pause/cancel are cooperative, including during metadata requests or FFmpeg
   processing; they may wait for the current operation to reach a safe boundary.
   Resume reuses yt-dlp partial files when available.
-- Removing/cancelling an item **never deletes downloaded or partial files**.
+- Cancelling an item never deletes downloaded or partial files. **Remove** keeps
+  files by default, but can permanently delete the recorded media file and
+  item-specific media/partial files in the current destination. It never deletes
+  directories or unrelated files. Active items are skipped. If file deletion
+  fails, the affected entry remains so you can retry; some files may already have
+  been deleted. File deletion and database removal cannot be one atomic operation:
+  a database failure can leave an entry whose files have already been deleted.
   Changing destination/quality leaves any old partial files in their old location.
   A completed file at the same output path is reused, not overwritten.
 - An inaccessible share, missing format or YouTube error appears as **Failed**

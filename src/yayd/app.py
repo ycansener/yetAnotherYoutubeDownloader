@@ -14,6 +14,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -457,6 +458,9 @@ class MainWindow(QMainWindow):
         settings, items = store.load()
         self.queue = Queue(store, settings, items, self)
         self.queue.storage_error.connect(self.storage_error)
+        self.queue.removal_error.connect(
+            lambda message: QMessageBox.warning(self, "Could not remove downloaded files", message)
+        )
         self.pending_close = False
         self.shutdown_action = QAction("Shutdown", self)
         self.shutdown_action.setMenuRole(QAction.MenuRole.QuitRole)
@@ -662,16 +666,24 @@ class MainWindow(QMainWindow):
         ids = self.selected_ids()
         if not ids:
             return
-        if (
-            QMessageBox.question(
-                self,
-                "Remove items",
-                "Remove selected inactive items from the queue? Downloaded and partial files "
-                "are never deleted. Pause active items first.",
-            )
-            == QMessageBox.StandardButton.Yes
-        ):
-            self.queue.remove(ids)
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Remove downloads")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText("Remove selected inactive downloads from the list?")
+        dialog.setInformativeText(
+            "Files are kept unless you select the option below. Deletion is permanent and "
+            "includes this download's partial files in its current destination. "
+            "Active downloads are skipped; pause them first."
+        )
+        checkbox = QCheckBox("Also permanently delete downloaded files")
+        dialog.setCheckBox(checkbox)
+        dialog.setStandardButtons(QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        answer = dialog.exec()
+        delete_files = checkbox.isChecked()
+        dialog.deleteLater()
+        if answer == QMessageBox.StandardButton.Ok:
+            self.queue.remove(ids, delete_files=delete_files)
 
     def open_folder(self):
         ids = self.selected_ids()

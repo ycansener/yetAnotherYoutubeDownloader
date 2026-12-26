@@ -1,4 +1,6 @@
+import os
 import sqlite3
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -506,7 +508,7 @@ def test_completed_download_is_visible_after_shutdown_and_restart_until_removed(
         assert second.model.index(0, 2).data() == 100
         assert second.queue.items == [item]
         second.table.selectRow(0)
-        with patch("yayd.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        with patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Ok):
             second.remove()
         assert second.model.rowCount() == 0
         second.queue.store.close()
@@ -543,6 +545,314 @@ def test_failed_add_or_remove_does_not_change_the_visible_list(app, tmp_path):
     assert store.load()[1] == [completed]
     queue.shutdown()
     store.close()
+
+
+@pytest.mark.parametrize(
+    "delete_files,answer",
+    [
+        (False, QMessageBox.StandardButton.Ok),
+        (True, QMessageBox.StandardButton.Ok),
+        (True, QMessageBox.StandardButton.Cancel),
+    ],
+)
+def test_remove_confirmation_keeps_files_by_default_and_can_cancel(
+    tray_window,
+    delete_files,
+    answer,
+):
+    window, _ = tray_window
+    window.table.selectRow(2)
+    selected = window.queue.items[2].id
+
+    def confirm(dialog):
+        assert not dialog.checkBox().isChecked()
+        assert dialog.defaultButton() == dialog.button(QMessageBox.StandardButton.Cancel)
+        assert "permanently delete" in dialog.checkBox().text()
+        dialog.checkBox().setChecked(delete_files)
+        return answer
+
+    with patch.object(QMessageBox, "exec", confirm), patch.object(window.queue, "remove") as remove:
+        window.remove()
+    if answer == QMessageBox.StandardButton.Ok:
+        remove.assert_called_once_with({selected}, delete_files=delete_files)
+    else:
+        remove.assert_not_called()
+
+
+@pytest.fixture
+def removal_queue(app, tmp_path):
+    queue = Queue(Store(tmp_path), Settings(str(tmp_path)), [], worker_factory=FakeWorker)
+    queue.timer.stop()
+    yield queue
+    queue.shutdown()
+    queue.store.close()
+    queue.deleteLater()
+
+
+@pytest.mark.parametrize("delete_files", [False, True])
+@pytest.mark.parametrize("status", ["Completed", "Paused"])
+def test_remove_only_deletes_selected_media_and_partials_when_requested(
+    removal_queue,
+    tmp_path,
+    delete_files,
+    status,
+):
+    queue = removal_queue
+    item = Download("Video", "https://youtu.be/video", str(tmp_path), 720, status=status)
+    prefix = f"Video [video] [720p] [{item.id[:8]}]"
+    paths = [
+        tmp_path / "recorded.mkv",
+        tmp_path / f"{prefix}.f137.mp4.part",
+        tmp_path / f"{prefix}.f140.m4a.ytdl",
+        tmp_path / f"{prefix}.webm.part-Frag1",
+        tmp_path / f"{prefix}.temp.mkv",
+    ]
+    if status == "Completed":
+        item.filename = str(paths[0])
+    else:
+        paths[0] = tmp_path / f"{prefix}.mkv"
+    for path in paths:
+        path.write_bytes(b"download content")
+    unrelated = [
+        tmp_path / "notes.txt",
+        tmp_path / f"{prefix}.mkv.notes.txt",
+        tmp_path / "Other [other] [720p] [00000000].mkv",
+    ]
+    for path in unrelated:
+        path.write_bytes(b"keep")
+    folder = tmp_path / f"{prefix}.mp4"
+    folder.mkdir()
+    nested = folder / f"{prefix}.mp4.part"
+    nested.write_bytes(b"keep nested content")
+    queue.add([item])
+    queue.remove({item.id}, delete_files=delete_files)
+    assert all(path.exists() == (not delete_files) for path in paths)
+    assert all(path.read_bytes() == b"keep" for path in unrelated)
+    assert nested.read_bytes() == b"keep nested content"
+    assert queue.items == []
+    assert queue.store.load()[1] == []
+
+
+def test_remove_with_file_deletion_skips_active_downloads(removal_queue, tmp_path):
+    queue = removal_queue
+    completed = Download("Done", "https://youtu.be/done", str(tmp_path), 720, status="Completed")
+    active = Download("Active", "https://youtu.be/active", str(tmp_path), 720)
+    for item in [completed, active]:
+        item.filename = str(tmp_path / f"{item.title}.mkv")
+        Path(item.filename).write_bytes(b"media")
+    queue.add([completed, active])
+    queue.pump()
+    queue.remove({completed.id, active.id}, delete_files=True)
+    assert queue.items == [active]
+    assert active.id in queue.workers
+    assert Path(active.filename).read_bytes() == b"media"
+    assert not Path(completed.filename).exists()
+
+
+def test_failed_file_deletion_retains_entry_and_reports_error(
+    removal_queue,
+    tmp_path,
+    monkeypatch,
+):
+    queue = removal_queue
+    path = tmp_path / "video.mkv"
+    path.write_bytes(b"media")
+    item = Download(
+        "Video",
+        "https://youtu.be/video",
+        str(tmp_path),
+        720,
+        status="Completed",
+        filename=str(path),
+    )
+    queue.add([item])
+    errors = []
+    queue.removal_error.connect(errors.append)
+    original_unlink = Path.unlink
+
+    def fail_unlink(target, *args, **kwargs):
+        if target == path:
+            raise PermissionError("File is in use")
+        return original_unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    queue.remove({item.id}, delete_files=True)
+    assert queue.items == [item]
+    assert queue.store.load()[1] == [item]
+    assert path.read_bytes() == b"media"
+    assert len(errors) == 1
+    assert "File is in use" in errors[0]
+    assert not queue.storage_blocked
+
+
+def test_database_failure_after_file_deletion_keeps_entry_and_reports_partial_result(
+    removal_queue,
+    tmp_path,
+):
+    queue = removal_queue
+    path = tmp_path / "video.mkv"
+    path.write_bytes(b"media")
+    item = Download(
+        "Video",
+        "https://youtu.be/video",
+        str(tmp_path),
+        720,
+        status="Completed",
+        filename=str(path),
+    )
+    queue.add([item])
+    errors = []
+    queue.storage_error.connect(errors.append)
+    with patch.object(queue.store, "remove", side_effect=OSError("Database unavailable")):
+        queue.remove({item.id}, delete_files=True)
+    assert not path.exists()
+    assert queue.items == [item]
+    assert queue.store.load()[1] == [item]
+    assert "files may already have been deleted" in errors[0]
+
+
+def test_batch_removal_keeps_failed_items_and_removes_successful_ones(
+    removal_queue,
+    tmp_path,
+    monkeypatch,
+):
+    queue = removal_queue
+    items = [
+        Download(
+            title,
+            f"https://youtu.be/{title}",
+            str(tmp_path),
+            720,
+            status="Completed",
+            filename=str(tmp_path / f"{title}.mkv"),
+        )
+        for title in ["Done", "Locked"]
+    ]
+    for item in items:
+        Path(item.filename).write_bytes(b"media")
+    queue.add(items)
+    errors = []
+    queue.removal_error.connect(errors.append)
+    original_unlink = Path.unlink
+
+    def fail_locked(target, *args, **kwargs):
+        if target == Path(items[1].filename):
+            raise PermissionError("File is locked")
+        return original_unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_locked)
+    queue.remove({item.id for item in items}, delete_files=True)
+    assert queue.items == [items[1]]
+    assert queue.store.load()[1] == [items[1]]
+    assert not Path(items[0].filename).exists()
+    assert Path(items[1].filename).read_bytes() == b"media"
+    assert len(errors) == 1
+
+
+def test_file_deletion_unlinks_symlink_without_deleting_its_target(removal_queue, tmp_path):
+    queue = removal_queue
+    destination = tmp_path / "downloads"
+    destination.mkdir()
+    outside = tmp_path / "outside.mkv"
+    outside.write_bytes(b"keep")
+    link = destination / "video.mkv"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("Creating symbolic links requires platform permissions.")
+    item = Download(
+        "Video",
+        "https://youtu.be/video",
+        str(destination),
+        720,
+        status="Completed",
+        filename=str(link),
+    )
+    queue.add([item])
+    queue.remove({item.id}, delete_files=True)
+    assert not link.is_symlink()
+    assert outside.read_bytes() == b"keep"
+    assert queue.items == []
+    assert queue.store.load()[1] == []
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_file_deletion_never_removes_directories_or_files_outside_destination(
+    removal_queue,
+    tmp_path,
+    outside,
+):
+    queue = removal_queue
+    destination = tmp_path / "downloads"
+    destination.mkdir()
+    if outside:
+        path = tmp_path / "outside.mkv"
+        path.write_bytes(b"keep")
+    else:
+        path = destination / "directory.mkv"
+        path.mkdir()
+        (path / "content.txt").write_bytes(b"keep")
+    item = Download(
+        "Video",
+        "https://youtu.be/video",
+        str(destination),
+        720,
+        status="Completed",
+        filename=str(path),
+    )
+    queue.add([item])
+    errors = []
+    queue.removal_error.connect(errors.append)
+    queue.remove({item.id}, delete_files=True)
+    assert path.exists()
+    assert queue.items == [item]
+    assert queue.store.load()[1] == [item]
+    assert len(errors) == 1
+
+
+@pytest.mark.parametrize("same_identifier", [False, True])
+def test_file_deletion_preserves_files_owned_by_unselected_downloads(
+    removal_queue,
+    tmp_path,
+    same_identifier,
+):
+    queue = removal_queue
+    first = Download(
+        "First",
+        "https://youtu.be/first",
+        str(tmp_path),
+        720,
+        id="abcdef12" + "a" * 24,
+        status="Completed",
+    )
+    second = Download(
+        "Second",
+        "https://youtu.be/second",
+        str(tmp_path),
+        720,
+        id=("ABCDEF12" if same_identifier else "87654321") + "b" * 24,
+        status="Completed",
+    )
+    first.filename = str(tmp_path / "First [first] [720p] [abcdef12].mkv")
+    second.filename = (
+        str(tmp_path / "Second [second] [720p] [ABCDEF12].mkv")
+        if same_identifier
+        else first.filename
+    )
+    if not same_identifier:
+        alias = tmp_path / "alias"
+        alias.mkdir()
+        name = Path(first.filename).name
+        second.filename = str(alias / ".." / (name.swapcase() if os.name == "nt" else name))
+    for item in [first, second]:
+        Path(item.filename).write_bytes(b"keep")
+    queue.add([first, second])
+    errors = []
+    queue.removal_error.connect(errors.append)
+    queue.remove({first.id}, delete_files=True)
+    assert queue.items == [first, second]
+    assert all(Path(item.filename).read_bytes() == b"keep" for item in queue.items)
+    assert len(errors) == 1
 
 
 def test_failed_preparation_blocks_scheduling_until_a_successful_save(app, tmp_path):
