@@ -64,13 +64,17 @@ No codec, patent or royalty clearance is implied by bundling it.
 
 1. Read the first-use risk notice and linked documents. Check the acknowledgment
    to continue, or choose **Exit**; no downloads start before acknowledgment.
-2. Open **Global settings** to choose a default destination, maximum quality and
+2. Open **Settings** (gear icon) to choose a default destination, maximum quality and
    concurrent download count (1-8) and **Pause after download** (0-3600 seconds).
-3. Click **Add link**, enter a YouTube video or playlist URL, and **Fetch videos**.
+3. Click the green **Add Link** button (link icon), enter a YouTube video or
+   playlist URL, and **Fetch videos**.
 4. Check the videos you want. Each row has its own quality selector; use
    **Apply quality to selected** for batch changes. Choose a destination and
    **Add to queue**.
-5. Select queue rows to pause, resume/retry, cancel, or open their destination.
+5. Right-click a queue row to **Resume / Retry**, **Pause**, **Cancel**, **Remove**
+   or open **Item settings**. Right-clicking a selected row keeps your multi-row
+   selection; right-clicking another row targets that row. Unavailable actions
+   are disabled. Use **Open Folder** (folder icon) for the selected destination.
    Click a video's title to open its YouTube page in the default browser.
    Pause an item before changing its settings.
    **Remove** asks for confirmation with an unchecked **Also permanently delete

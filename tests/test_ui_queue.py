@@ -1,14 +1,23 @@
 import os
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
-from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QDialog, QMessageBox, QSystemTrayIcon
+from PySide6.QtCore import QItemSelectionModel, QObject, Qt, Signal
+from PySide6.QtGui import QCloseEvent, QContextMenuEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSystemTrayIcon,
+)
 
-from yayd.app import AddDialog, MainWindow, SettingsDialog
+from yayd.app import STYLE, AddDialog, MainWindow, SettingsDialog
 from yayd.domain import Download, Settings
 from yayd.queue import Queue
 from yayd.storage import Store
@@ -34,6 +43,17 @@ class FakeWorker(QObject):
     def finish(self, status, error=""):
         self.outcome.emit(self.item.id, status, error)
         self.finished.emit()
+
+
+@contextmanager
+def context_menu_exec(callback):
+    def create_menu(parent):
+        menu = QMenu(parent)
+        menu.exec = lambda position: callback(menu, position)
+        return menu
+
+    with patch("yayd.app.QMenu", side_effect=create_menu) as factory:
+        yield factory
 
 
 def test_queue_concurrency_pause_retry_and_remove(app, tmp_path):
@@ -356,6 +376,8 @@ def test_cancel_shutdown_leaves_the_queue_and_workers_unchanged(tray_window):
     ) as ask:
         window.shutdown_action.trigger()
     assert "Ongoing and upcoming downloads will be cancelled" in ask.call_args.args[2]
+    assert "cleared" not in ask.call_args.args[2].lower()
+    assert "list will" not in ask.call_args.args[2].lower()
     assert ask.call_args.args[-2] == (
         QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel
     )
@@ -365,6 +387,197 @@ def test_cancel_shutdown_leaves_the_queue_and_workers_unchanged(tray_window):
     assert not window.pending_close
     assert not window.queue.closing
     quit_app.assert_not_called()
+
+
+def test_toolbar_has_only_primary_actions_with_rendered_icons(tray_window):
+    window, _ = tray_window
+    window.setStyleSheet(STYLE)
+    buttons = window.centralWidget().findChildren(
+        QPushButton,
+        options=Qt.FindChildOption.FindDirectChildrenOnly,
+    )
+    assert {button.text() for button in buttons} == {
+        "About && legal",
+        "Add Link",
+        "Open Folder",
+        "Settings",
+    }
+    assert window.add_link_button.objectName() == "addLink"
+    color = window.add_link_button.grab().toImage().pixelColor(8, 8)
+    assert color.green() > max(color.red(), color.blue())
+    for button in [window.add_link_button, window.open_folder_button, window.settings_button]:
+        image = button.icon().pixmap(button.iconSize()).toImage()
+        assert not image.isNull()
+        assert any(
+            image.pixelColor(x, y).alpha()
+            for x in range(image.width())
+            for y in range(image.height())
+        )
+    assert not window.open_folder_button.isEnabled()
+    window.table.selectRow(2)
+    assert window.open_folder_button.isEnabled()
+
+
+@pytest.mark.parametrize(
+    "row,enabled",
+    [
+        (0, {"Pause", "Cancel"}),
+        (1, {"Pause", "Cancel", "Remove"}),
+        (2, {"Remove"}),
+    ],
+)
+def test_right_click_targets_clicked_row_and_disables_inapplicable_actions(
+    tray_window,
+    row,
+    enabled,
+):
+    window, _ = tray_window
+    window.table.selectRow((row + 1) % 3)
+    target = window.queue.items[row].id
+    point = window.table.visualRect(window.model.index(row, 0)).center()
+    seen = []
+
+    def inspect_menu(menu, position):
+        actions = {action.text(): action for action in menu.actions() if not action.isSeparator()}
+        assert set(actions) == {"Resume / Retry", "Pause", "Cancel", "Remove", "Item settings"}
+        assert {name for name, action in actions.items() if action.isEnabled()} == enabled
+        assert window.selected_ids() == {target}
+        assert position == window.table.viewport().mapToGlobal(point)
+        seen.append(menu)
+
+    with context_menu_exec(inspect_menu):
+        QApplication.sendEvent(
+            window.table.viewport(),
+            QContextMenuEvent(
+                QContextMenuEvent.Reason.Mouse,
+                point,
+                window.table.viewport().mapToGlobal(point),
+            ),
+        )
+    assert len(seen) == 1
+
+
+def test_context_menu_keeps_multi_selection_and_action_targets_during_list_refresh(tray_window):
+    window, _ = tray_window
+    window.table.selectRow(1)
+    window.table.selectionModel().select(
+        window.model.index(2, 0),
+        QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+    )
+    ids = {window.queue.items[1].id, window.queue.items[2].id}
+    point = window.table.visualRect(window.model.index(1, 0)).center()
+
+    def choose_remove(menu, _):
+        assert window.selected_ids() == ids
+        extra = Download(
+            "New",
+            "https://youtu.be/new",
+            window.queue.settings.destination,
+            720,
+            status="Paused",
+        )
+        window.queue.add([extra])
+        assert not window.selected_ids()
+        next(action for action in menu.actions() if action.text() == "Remove").trigger()
+
+    with (
+        context_menu_exec(choose_remove),
+        patch.object(window, "remove") as remove,
+        patch("yayd.app.QDesktopServices.openUrl") as browser,
+    ):
+        QTest.mouseClick(window.table.viewport(), Qt.MouseButton.RightButton, pos=point)
+        if not remove.called:
+            assert window.selected_ids() == ids
+            QApplication.sendEvent(
+                window.table.viewport(),
+                QContextMenuEvent(
+                    QContextMenuEvent.Reason.Mouse,
+                    point,
+                    window.table.viewport().mapToGlobal(point),
+                ),
+            )
+    browser.assert_not_called()
+    remove.assert_called_once_with(frozenset(ids))
+
+
+def test_context_menu_uses_filtered_rows_not_queue_positions(tray_window):
+    window, _ = tray_window
+    target = window.queue.items[2].id
+    window.search.setText("History")
+    point = window.table.visualRect(window.model.index(0, 0)).center()
+
+    def choose_remove(menu, _):
+        next(action for action in menu.actions() if action.text() == "Remove").trigger()
+
+    with context_menu_exec(choose_remove), patch.object(window, "remove") as remove:
+        window.table.customContextMenuRequested.emit(point)
+    remove.assert_called_once_with(frozenset({target}))
+
+
+def test_right_click_empty_space_does_not_open_item_menu(tray_window):
+    window, _ = tray_window
+    point = window.table.viewport().rect().bottomRight()
+    assert not window.table.indexAt(point).isValid()
+    with context_menu_exec(lambda *_: None) as menu:
+        window.table.customContextMenuRequested.emit(point)
+    menu.assert_not_called()
+
+
+@pytest.mark.parametrize("action", ["Resume / Retry", "Remove", "Item settings"])
+def test_paused_context_actions_dispatch_to_the_selected_download(tray_window, action):
+    window, _ = tray_window
+    target = window.queue.items[1].id
+    window.queue.pause({target})
+    point = window.table.visualRect(window.model.index(1, 0)).center()
+
+    def choose_action(menu, _):
+        actions = {item.text(): item for item in menu.actions() if not item.isSeparator()}
+        assert {name for name, item in actions.items() if item.isEnabled()} == {
+            "Resume / Retry",
+            "Remove",
+            "Item settings",
+        }
+        actions[action].trigger()
+
+    with (
+        context_menu_exec(choose_action),
+        patch.object(window.queue, "resume") as resume,
+        patch.object(window, "remove") as remove,
+        patch.object(window, "item_settings") as settings,
+    ):
+        window.table.customContextMenuRequested.emit(point)
+    handler = {"Resume / Retry": resume, "Remove": remove, "Item settings": settings}[action]
+    handler.assert_called_once_with(frozenset({target}))
+
+
+@pytest.mark.parametrize("action,cancel", [("Pause", False), ("Cancel", True)])
+def test_active_context_actions_dispatch_to_the_right_clicked_download(tray_window, action, cancel):
+    window, _ = tray_window
+    target = window.queue.items[0].id
+    point = window.table.visualRect(window.model.index(0, 0)).center()
+
+    def choose_action(menu, _):
+        next(item for item in menu.actions() if item.text() == action).trigger()
+
+    with context_menu_exec(choose_action), patch.object(window.queue, "pause") as pause:
+        window.table.customContextMenuRequested.emit(point)
+    if cancel:
+        pause.assert_called_once_with(frozenset({target}), cancel=True)
+    else:
+        pause.assert_called_once_with(frozenset({target}))
+
+
+def test_settings_toolbar_opens_global_settings_and_cooldown(tray_window):
+    window, _ = tray_window
+    dialog = SettingsDialog(window.queue.settings, window)
+    with (
+        patch("yayd.app.SettingsDialog", return_value=dialog) as settings,
+        patch.object(dialog, "exec", return_value=QDialog.DialogCode.Rejected),
+    ):
+        window.settings_button.click()
+    settings.assert_called_once_with(window.queue.settings, window)
+    assert not dialog.pause_seconds.isHidden()
+    assert dialog.pause_seconds.value() == 17
 
 
 def test_confirmed_shutdown_cancels_retains_history_and_waits_for_workers(tray_window, tmp_path):

@@ -6,12 +6,15 @@ from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import (
     QAbstractTableModel,
+    QPointF,
+    QRectF,
+    QSize,
     QStandardPaths,
     Qt,
     QTimer,
     QUrl,
 )
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPixmap
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -31,6 +34,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QSplitter,
+    QStyle,
     QStyledItemDelegate,
     QSystemTrayIcon,
     QTableView,
@@ -41,7 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from yayd.backend import InspectWorker, base_options, ffmpeg_path
-from yayd.domain import QUALITIES, Download, Settings, writable_destination, youtube_url
+from yayd.domain import ACTIVE, QUALITIES, Download, Settings, writable_destination, youtube_url
 from yayd.legal import DOCUMENTS, RESOURCES, LegalDialog, document_path, ensure_acknowledgment
 from yayd.queue import Queue
 from yayd.storage import Store
@@ -57,6 +61,15 @@ QPushButton { background: #27354a; color: #e4eaf3; border: 1px solid #3a4b63;
 QPushButton:hover { background: #354963; }
 QPushButton:disabled { color: #718096; background: #1b2535; }
 QPushButton#primary { background: #277acb; border-color: #3999ef; font-weight: 600; }
+QPushButton#addLink { background: #1d713f; color: #ffffff;
+  border-color: #2da960; font-weight: 600; }
+QPushButton#addLink:hover { background: #20864b; }
+QPushButton#addLink:disabled { background: #1b2535; border-color: #3a4b63; color: #718096; }
+QMenu { background: #192334; color: #e4eaf3; border: 1px solid #34455e; padding: 4px; }
+QMenu::item { padding: 8px 22px; }
+QMenu::item:selected { background: #244e77; }
+QMenu::item:disabled { color: #718096; }
+QMenu::separator { height: 1px; background: #34455e; margin: 4px 8px; }
 QLineEdit, QComboBox, QSpinBox { background: #1c2738; color: #e4eaf3;
   border: 1px solid #3a4b63; border-radius: 4px; padding: 7px; }
 QComboBox QAbstractItemView { background: #1c2738; color: #e4eaf3; }
@@ -73,6 +86,40 @@ QStatusBar { color: #aab9cd; background: #192334; }
 QTextBrowser { background: #192334; color: #dce5f2; border: 1px solid #34455e;
   border-radius: 4px; padding: 10px; }
 """
+
+
+def toolbar_icon(kind):
+    pixmap = QPixmap(48, 48)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    color = QColor("#ffffff" if kind == "link" else "#e4eaf3")
+    if kind == "link":
+        painter.setPen(
+            QPen(
+                color, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin
+            )
+        )
+        painter.translate(12, 12)
+        painter.rotate(-45)
+        painter.drawRoundedRect(QRectF(-10, -4, 12, 8), 4, 4)
+        painter.drawRoundedRect(QRectF(-2, -4, 12, 8), 4, 4)
+        painter.drawLine(QPointF(-3, 0), QPointF(3, 0))
+    else:
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        for angle in range(0, 360, 45):
+            painter.save()
+            painter.translate(12, 12)
+            painter.rotate(angle)
+            painter.drawRoundedRect(QRectF(-2, -11, 4, 6), 1, 1)
+            painter.restore()
+        painter.drawEllipse(QRectF(5, 5, 14, 14))
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+        painter.drawEllipse(QRectF(9, 9, 6, 6))
+    painter.end()
+    return QIcon(pixmap)
 
 
 def quality_combo(height=1080):
@@ -494,19 +541,26 @@ class MainWindow(QMainWindow):
         header.addWidget(about)
         layout.addLayout(header)
         toolbar = QHBoxLayout()
-        for label, callback in [
-            ("+ Add link", self.add_link),
-            ("Resume / Retry", lambda: self.queue.resume(self.selected_ids())),
-            ("Pause", lambda: self.queue.pause(self.selected_ids())),
-            ("Cancel", lambda: self.queue.pause(self.selected_ids(), cancel=True)),
-            ("Remove", self.remove),
-            ("Item settings", self.item_settings),
-            ("Open folder", self.open_folder),
-            ("Global settings", self.settings),
+        self.add_link_button = QPushButton("Add Link")
+        self.add_link_button.setObjectName("addLink")
+        self.add_link_button.setIcon(toolbar_icon("link"))
+        self.add_link_button.setToolTip("Add a YouTube video or playlist.")
+        self.open_folder_button = QPushButton("Open Folder")
+        self.open_folder_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon)
+        )
+        self.open_folder_button.setToolTip("Open the selected download's destination.")
+        self.settings_button = QPushButton("Settings")
+        self.settings_button.setIcon(toolbar_icon("settings"))
+        self.settings_button.setToolTip(
+            "Global defaults, concurrent downloads and pause after download."
+        )
+        for button, callback in [
+            (self.add_link_button, self.add_link),
+            (self.open_folder_button, self.open_folder),
+            (self.settings_button, self.settings),
         ]:
-            button = QPushButton(label)
-            if label == "+ Add link":
-                button.setObjectName("primary")
+            button.setIconSize(QSize(20, 20))
             button.clicked.connect(callback)
             toolbar.addWidget(button)
         toolbar.addStretch()
@@ -538,6 +592,8 @@ class MainWindow(QMainWindow):
         self.table.setItemDelegateForColumn(2, ProgressDelegate(self.table))
         self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.item_context_menu)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setDefaultSectionSize(42)
         self.table.verticalHeader().hide()
@@ -549,7 +605,7 @@ class MainWindow(QMainWindow):
         splitter.addWidget(self.table)
         self.detail = QLabel(
             "No downloads yet. Add a YouTube video or playlist to get started.\n"
-            "Click a video title to open it in your browser. Select rows to pause or edit them."
+            "Click a video title to open it in your browser. Right-click rows to manage downloads."
         )
         self.detail.setWordWrap(True)
         self.detail.setTextFormat(Qt.TextFormat.PlainText)
@@ -601,10 +657,11 @@ class MainWindow(QMainWindow):
 
     def details(self, *_):
         ids = self.selected_ids()
+        self.open_folder_button.setEnabled(bool(ids))
         if not ids:
             self.detail.setText(
                 "Add a video or playlist, then manage downloads from the queue.\n"
-                "Select a row for details. Click its title to open the YouTube page."
+                "Right-click a row for download actions. Click its title to open the YouTube page."
             )
             return
         item = next(item for item in self.queue.items if item.id in ids)
@@ -628,8 +685,50 @@ class MainWindow(QMainWindow):
             if self.queue.save(dialog.value):
                 self.queue.settings = dialog.value
 
-    def item_settings(self):
-        ids = self.selected_ids()
+    def item_context_menu(self, position):
+        index = self.table.indexAt(position)
+        if not index.isValid():
+            return
+        if not self.table.selectionModel().isRowSelected(index.row(), index.parent()):
+            self.table.selectRow(index.row())
+        ids = frozenset(self.selected_ids())
+        items = [item for item in self.queue.items if item.id in ids]
+        if not items:
+            return
+        resumable = any(
+            item.id not in self.queue.workers and item.status in {"Paused", "Failed", "Cancelled"}
+            for item in items
+        )
+        pausable = any(
+            item.status == "Queued" or (item.status in ACTIVE and item.id in self.queue.workers)
+            for item in items
+        )
+        removable = any(item.id not in self.queue.workers for item in items)
+        editable = all(
+            item.id not in self.queue.workers and item.status in {"Paused", "Failed", "Cancelled"}
+            for item in items
+        )
+        menu = QMenu(self)
+        for label, callback, enabled in [
+            ("Resume / Retry", lambda: self.queue.resume(ids), resumable),
+            ("Pause", lambda: self.queue.pause(ids), pausable),
+            ("Cancel", lambda: self.queue.pause(ids, cancel=True), pausable),
+            (None, None, False),
+            ("Remove", lambda: self.remove(ids), removable),
+            (None, None, False),
+            ("Item settings", lambda: self.item_settings(ids), editable),
+        ]:
+            if label is None:
+                menu.addSeparator()
+            else:
+                action = menu.addAction(label)
+                action.setEnabled(enabled)
+                action.triggered.connect(callback)
+        menu.exec(self.table.viewport().mapToGlobal(position))
+        menu.deleteLater()
+
+    def item_settings(self, ids=None):
+        ids = self.selected_ids() if ids is None else ids
         items = [item for item in self.queue.items if item.id in ids]
         if not items:
             return
@@ -662,8 +761,8 @@ class MainWindow(QMainWindow):
             self.queue.save()
             self.refresh()
 
-    def remove(self):
-        ids = self.selected_ids()
+    def remove(self, ids=None):
+        ids = self.selected_ids() if ids is None else ids
         if not ids:
             return
         dialog = QMessageBox(self)
@@ -715,8 +814,7 @@ class MainWindow(QMainWindow):
             QMessageBox.question(
                 self,
                 "Shutdown",
-                "Ongoing and upcoming downloads will be cancelled. "
-                "The download list, including completed downloads, will be kept.\n\n"
+                "Ongoing and upcoming downloads will be cancelled.\n\n"
                 "Downloaded and partial files will not be deleted.\n\n"
                 "Shut down the application?",
                 QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
@@ -803,6 +901,24 @@ def main():
                     store.close()
                     if store.load() != (Settings(directory), [item]):
                         return 1
+                    window = MainWindow(store)
+                    try:
+                        window.show()
+                        application.processEvents()
+                        if window.grab().isNull() or any(
+                            button.icon().isNull()
+                            for button in [
+                                window.add_link_button,
+                                window.open_folder_button,
+                                window.settings_button,
+                            ]
+                        ):
+                            return 1
+                    finally:
+                        window.tray.hide()
+                        window.hide()
+                        window.queue.shutdown()
+                        window.deleteLater()
                     store.remove({item.id})
                     store.close()
                     if store.load()[1]:
