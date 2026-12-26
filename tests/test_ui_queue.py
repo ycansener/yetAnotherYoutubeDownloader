@@ -172,6 +172,11 @@ def test_completion_during_scheduling_blocks_the_next_start(app, tmp_path):
         worker_factory=ImmediateWorker,
     )
     queue.timer.stop()
+    queue.updated.connect(
+        lambda: (
+            queue.pump() if items[0].status == "Completed" and items[1].status == "Queued" else None
+        )
+    )
     queue.pump()
     assert items[0].status == "Completed"
     assert items[1].status == "Queued"

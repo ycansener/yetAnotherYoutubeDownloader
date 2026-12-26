@@ -67,12 +67,13 @@ class Queue(QObject):
             self.updated.emit()
 
     def outcome(self, item_id, status, error):
+        if status == "Completed":
+            self.last_completed_at = time.monotonic()
         self.change(
             item_id,
             {"status": status, "error": error, "speed": 0, "eta": None},
         )
         if status == "Completed":
-            self.last_completed_at = time.monotonic()
             self.change(item_id, {"percent": 100})
         self.save()
 
