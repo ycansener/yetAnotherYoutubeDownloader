@@ -299,6 +299,7 @@ def test_native_window_progress_filter_and_title_action(app, tmp_path):
 @pytest.fixture
 def tray_window(app, tmp_path, monkeypatch):
     monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: True)
+    monkeypatch.setattr(QSystemTrayIcon, "supportsMessages", lambda: True)
     monkeypatch.setattr("yayd.app.QTimer.singleShot", lambda *_: None)
     quit_app = Mock()
     monkeypatch.setattr(app, "quit", quit_app)
@@ -352,6 +353,148 @@ def test_window_close_hides_to_tray_notifies_and_keeps_downloads_running(
         notification.assert_called_once()
         assert "still running" in notification.call_args.args[1]
         assert notification.call_args.args[3] == 4000
+
+
+@pytest.mark.parametrize(
+    "status",
+    ["Queued", "Preparing", "Downloading", "Merging", "Completed", "Failed", "Paused", "Cancelled"],
+)
+def test_download_status_changes_notify_once_even_when_hidden(tray_window, status):
+    window, _ = tray_window
+    first = window.queue.items[0]
+    window.queue.change(first.id, {"status": "Paused" if status == "Preparing" else "Preparing"})
+    window.hide()
+    with patch.object(window.tray, "showMessage") as notification:
+        window.queue.change(first.id, {"status": status, "error": "secret URL/path details"})
+        window.queue.change(first.id, {"percent": 42, "speed": 1000, "status": status})
+        window.refresh()
+    notification.assert_called_once()
+    heading, message, icon, duration = notification.call_args.args
+    assert heading == f"YAYD - {status}"
+    assert first.title in message
+    assert first.url not in message
+    assert first.destination not in message
+    assert "secret" not in message
+    assert icon == (
+        QSystemTrayIcon.MessageIcon.Critical
+        if status == "Failed"
+        else QSystemTrayIcon.MessageIcon.Information
+    )
+    assert duration == 6000
+    assert not window.isVisible()
+
+
+def test_bot_retry_notification_shows_time_without_countdown_spam(tray_window):
+    window, _ = tray_window
+    first = window.queue.items[0]
+    with patch.object(window.tray, "showMessage") as notification:
+        window.queue.workers[first.id].finish(
+            "Failed",
+            "ERROR: [youtube] abc: Sign in to confirm you're not a bot.",
+        )
+        window.queue.pump()
+        window.refresh()
+    notification.assert_called_once()
+    heading, message, icon, _ = notification.call_args.args
+    assert heading == "YAYD - Retry scheduled"
+    assert first.title in message
+    assert "Automatic retry scheduled for" in message
+    assert "Sign in" not in message
+    assert icon == QSystemTrayIcon.MessageIcon.Warning
+
+
+def test_new_items_notify_but_removing_history_does_not(tray_window):
+    window, _ = tray_window
+    extra = Download("New video", "https://youtu.be/new", window.queue.settings.destination, 720)
+    with patch.object(window.tray, "showMessage") as notification:
+        window.queue.add([extra])
+        notification.assert_called_once()
+        assert notification.call_args.args[:2] == ("YAYD - Queued", "New video")
+        window.queue.remove({extra.id})
+        window.refresh()
+        notification.assert_called_once()
+    assert extra.id not in window.download_statuses
+
+
+def test_restored_history_does_not_notify(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: True)
+    monkeypatch.setattr(QSystemTrayIcon, "supportsMessages", lambda: True)
+    store = Store(tmp_path)
+    store.save(
+        Settings(str(tmp_path)),
+        [
+            Download(
+                "History",
+                "https://youtu.be/history",
+                str(tmp_path),
+                720,
+                status="Completed",
+                percent=100,
+            ),
+        ],
+    )
+    with patch.object(QSystemTrayIcon, "showMessage") as notification:
+        window = MainWindow(store)
+        window.queue.timer.stop()
+        window.refresh()
+        notification.assert_not_called()
+    window.tray.hide()
+    window.queue.shutdown()
+    window.queue.store.close()
+    window.deleteLater()
+
+
+@pytest.mark.parametrize("unsupported", ["tray", "messages"])
+def test_unsupported_desktops_skip_notifications_without_replaying_them(
+    tray_window, monkeypatch, unsupported
+):
+    window, _ = tray_window
+    capability = "isSystemTrayAvailable" if unsupported == "tray" else "supportsMessages"
+    monkeypatch.setattr(QSystemTrayIcon, capability, lambda: False)
+    with patch.object(window.tray, "showMessage") as notification:
+        window.queue.workers[window.queue.items[0].id].finish("Completed")
+        monkeypatch.setattr(QSystemTrayIcon, capability, lambda: True)
+        window.refresh()
+        notification.assert_not_called()
+
+
+def test_shutdown_cancellation_does_not_flood_notifications(tray_window):
+    window, _ = tray_window
+    with (
+        patch("yayd.app.QMessageBox.question", return_value=QMessageBox.StandardButton.Ok),
+        patch.object(window.tray, "showMessage") as notification,
+    ):
+        window.request_shutdown()
+        for worker in list(window.queue.workers.values()):
+            worker.finish("Cancelled")
+        notification.assert_not_called()
+
+
+def test_notification_click_restores_window(tray_window):
+    window, _ = tray_window
+    window.hide()
+    window.tray.messageClicked.emit()
+    assert window.isVisible()
+    assert not window.queue.closing
+
+
+def test_notification_reentrant_refresh_does_not_repeat_alert(tray_window):
+    window, _ = tray_window
+    with patch.object(
+        window.tray, "showMessage", side_effect=lambda *_: window.refresh()
+    ) as notice:
+        window.queue.workers[window.queue.items[0].id].finish("Completed")
+    notice.assert_called_once()
+
+
+def test_filtered_download_completion_still_notifies(tray_window):
+    window, _ = tray_window
+    window.search.setText("no matching downloads")
+    assert window.model.rowCount() == 0
+    with patch.object(window.tray, "showMessage") as notification:
+        window.queue.workers[window.queue.items[0].id].finish("Completed")
+    notification.assert_called_once()
+    assert notification.call_args.args[0] == "YAYD - Completed"
 
 
 @pytest.mark.parametrize(

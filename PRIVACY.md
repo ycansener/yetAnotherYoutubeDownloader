@@ -1,6 +1,6 @@
 # Privacy notice
 
-**Effective date: 26 December 2026**
+**Effective date: 27 December 2026**
 
 This notice describes the current public, open-source desktop POC. It does not
 describe independently modified versions, third-party websites or services.
@@ -33,6 +33,12 @@ YAYD; OS permissions and disk protection determine who can read them.
 Video files and temporary/partial downloads are stored at your selected
 destination. On a network share, the share operator, administrators and anyone
 with access may be able to see them.
+
+Download status notifications pass the video title, status and, when applicable,
+scheduled retry time to your desktop's notification service. They do not include
+video URLs, download paths or raw error messages. Your OS may show notifications
+on the lock screen and retain them in notification history. Use your OS's
+notification/privacy settings to control their visibility and retention.
 
 ## Connections to external services
 

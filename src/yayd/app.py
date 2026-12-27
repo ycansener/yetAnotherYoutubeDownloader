@@ -524,6 +524,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(QIcon(str(RESOURCES / "assets" / "icon.png")))
         self.resize(1440, 800)
         settings, items = store.load()
+        self.download_statuses = {item.id: item.status for item in items}
         self.queue = Queue(store, settings, items, self)
         self.queue.storage_error.connect(self.storage_error)
         self.queue.removal_error.connect(
@@ -542,6 +543,7 @@ class MainWindow(QMainWindow):
         self.tray.setToolTip("Yet Another YouTube Downloader")
         self.tray.setContextMenu(self.tray_menu)
         self.tray.activated.connect(self.tray_activated)
+        self.tray.messageClicked.connect(self.restore_window)
         self.tray.show()
         root = QWidget()
         self.setCentralWidget(root)
@@ -672,6 +674,38 @@ class MainWindow(QMainWindow):
             f"{bytes_text(speed)}/s"
         )
         self.details()
+        self.notify_download_status_changes()
+
+    def notify_download_status_changes(self):
+        changes = [
+            (item.status, item.title, item.retry_at)
+            for item in self.queue.items
+            if self.download_statuses.get(item.id) != item.status
+        ]
+        self.download_statuses = {item.id: item.status for item in self.queue.items}
+        if (
+            not changes
+            or self.queue.closing
+            or not QSystemTrayIcon.isSystemTrayAvailable()
+            or not QSystemTrayIcon.supportsMessages()
+        ):
+            return
+        for status, title, retry_at in changes:
+            message = " ".join(title.split())[:180] or "Untitled video"
+            icon = QSystemTrayIcon.MessageIcon.Information
+            if status == "Failed":
+                icon = QSystemTrayIcon.MessageIcon.Critical
+                message += "\nSee download details for the error."
+            elif status == "Retry scheduled":
+                icon = QSystemTrayIcon.MessageIcon.Warning
+                if retry_at is not None:
+                    retry_time = (
+                        datetime.fromtimestamp(retry_at, timezone.utc)
+                        .astimezone()
+                        .strftime("%Y-%m-%d %H:%M:%S %Z")
+                    )
+                    message += f"\nAutomatic retry scheduled for {retry_time}."
+            self.tray.showMessage(f"YAYD - {status}", message, icon, 6000)
 
     def filter_changed(self, *_):
         self.model.filter = self.filter.currentText()

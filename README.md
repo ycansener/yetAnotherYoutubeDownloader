@@ -96,6 +96,13 @@ No codec, patent or royalty clearance is implied by bundling it.
 
 The queue displays title, status, completion percentage, speed, ETA, configured
 and actual quality, creation time, and destination. Filter by title or status.
+Desktop notifications announce new queued items and download status changes,
+including completion, failure, pause/cancellation and scheduled retries, even
+when the window is hidden in the tray. Click a notification to restore the window.
+Progress/countdown updates and restored history do not generate repeated alerts;
+shutdown cancellation does not generate a notification for every item.
+Delivery depends on desktop support, notification permissions and Do Not Disturb
+settings. Notifications show video titles and statuses, not URLs, paths or raw errors.
 Queue items, progress and defaults are committed transactionally to `state.sqlite3`
 in Qt's per-user application-data directory
 (`%APPDATA%\YAYD\YetAnotherYoutubeDownloader` on Windows). SQLite is included;
