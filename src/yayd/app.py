@@ -154,8 +154,10 @@ class DestinationField(QWidget):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.input = QLineEdit(destination)
+        self.input.setAccessibleName("Download folder")
         self.input.setPlaceholderText(r"C:\Downloads or \\server\share\Videos")
         browse = QPushButton("Browse...")
+        browse.setAccessibleName("Choose download folder")
         browse.clicked.connect(self.browse)
         layout.addWidget(self.input)
         layout.addWidget(browse)
@@ -197,12 +199,13 @@ class SettingsDialog(QDialog):
             "Wait before automatically retrying a YouTube 'not a bot' failure. "
             "New queue starts wait too; running downloads continue. Other failures are not retried."
         )
-        form.addRow("Default destination", self.destination)
+        form.addRow("Default download folder", self.destination)
         form.addRow("Maximum quality", self.quality)
         form.addRow("Concurrent downloads", self.concurrent)
         form.addRow("Pause after download", self.pause_seconds)
         form.addRow("Failover Cooldown", self.failover_cooldown_seconds)
         self.note = QLabel(
+            "Use Browse to choose your own default download folder, then Save.\n"
             "Quality and destination defaults apply to new items only. "
             "Concurrency and both cooldowns apply to the whole queue.\n"
             "Best video + audio are merged into MKV. Lower quality is used if needed."

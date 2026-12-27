@@ -2,9 +2,11 @@ import json
 import sqlite3
 from dataclasses import asdict
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yt_dlp
+from PySide6.QtCore import QStandardPaths
 
 from yayd.domain import (
     Download,
@@ -84,6 +86,18 @@ def test_destination_creates_absolute_directory_and_cleans_probe(tmp_path):
         writable_destination("relative-folder")
     with pytest.raises(ValueError):
         writable_destination("")
+
+
+def test_default_destination_uses_system_downloads_folder(tmp_path):
+    destination = str(tmp_path / "redirected-downloads")
+    with patch("yayd.domain.QStandardPaths.writableLocation", return_value=destination) as location:
+        assert Settings().destination == destination
+    location.assert_called_once_with(QStandardPaths.StandardLocation.DownloadLocation)
+
+
+def test_default_destination_falls_back_when_system_location_is_unavailable():
+    with patch("yayd.domain.QStandardPaths.writableLocation", return_value=""):
+        assert Settings().destination == str(Path.home() / "Downloads")
 
 
 def test_saved_settings_and_downloads_survive_restart(tmp_path):

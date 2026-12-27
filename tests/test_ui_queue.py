@@ -255,6 +255,41 @@ def test_global_settings_do_not_mutate_existing_items(app, tmp_path):
     assert settings.failover_cooldown_seconds == 300
 
 
+def test_settings_folder_picker_saves_default_for_new_items(tray_window, tmp_path):
+    window, _ = tray_window
+    original = window.queue.settings.destination
+    existing_destinations = [item.destination for item in window.queue.items]
+    destination = str(tmp_path / "chosen-downloads")
+    dialog = SettingsDialog(window.queue.settings, window)
+    browse = dialog.destination.findChild(QPushButton)
+    assert browse.accessibleName() == "Choose download folder"
+    with patch("yayd.app.QFileDialog.getExistingDirectory", return_value=destination) as picker:
+        browse.click()
+    picker.assert_called_once_with(dialog.destination, "Download destination", original)
+    assert window.queue.settings.destination == original
+    with (
+        patch("yayd.app.SettingsDialog", return_value=dialog),
+        patch.object(dialog, "exec", side_effect=lambda: (dialog.save(), dialog.result())[1]),
+    ):
+        window.settings_button.click()
+    assert window.queue.settings.destination == destination
+    assert window.queue.store.load()[0].destination == destination
+    assert AddDialog(window.queue.settings).destination.input.text() == destination
+    assert [item.destination for item in window.queue.items] == existing_destinations
+    assert Path(destination).is_dir()
+
+
+def test_cancelled_settings_folder_picker_preserves_default(app, tmp_path):
+    settings = Settings(str(tmp_path))
+    dialog = SettingsDialog(settings)
+    with patch("yayd.app.QFileDialog.getExistingDirectory", return_value=""):
+        dialog.destination.findChild(QPushButton).click()
+    assert dialog.destination.input.text() == settings.destination
+    dialog.reject()
+    assert dialog.value is None
+    assert settings.destination == str(tmp_path)
+
+
 def test_native_window_progress_filter_and_title_action(app, tmp_path):
     store = Store(tmp_path)
     item = Download("My video", "https://youtu.be/test", str(tmp_path), 1080)

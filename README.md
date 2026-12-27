@@ -64,8 +64,12 @@ No codec, patent or royalty clearance is implied by bundling it.
 
 1. Read the first-use risk notice and linked documents. Check the acknowledgment
    to continue, or choose **Exit**; no downloads start before acknowledgment.
-2. Open **Settings** (gear icon) to choose a default destination, maximum quality and
-   concurrent download count (1-8), **Pause after download** (0-3600 seconds) and
+2. Open **Settings** (gear icon) and use **Browse...** beside **Default download folder**
+   to pick your own location, then **Save**. The initial default is your operating
+   system's Downloads folder. Your choice is saved across restarts and applies to
+   new queue items only; existing items keep their destinations. Settings also
+   includes maximum quality, concurrent download count (1-8),
+   **Pause after download** (0-3600 seconds), and
    **Failover Cooldown** (30-86400 seconds, default 300 / 5 minutes).
 3. Click the green **Add Link** button (link icon), enter a YouTube video or
    playlist URL, and **Fetch videos**.

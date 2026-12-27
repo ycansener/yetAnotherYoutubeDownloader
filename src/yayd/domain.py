@@ -5,6 +5,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
+from PySide6.QtCore import QStandardPaths
+
 QUALITIES = [
     ("Best available", 0),
     ("144p", 144),
@@ -80,7 +82,12 @@ def writable_destination(value: str) -> str:
 
 @dataclass
 class Settings:
-    destination: str = field(default_factory=lambda: str(Path.home() / "Downloads"))
+    destination: str = field(
+        default_factory=lambda: (
+            QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+            or str(Path.home() / "Downloads")
+        )
+    )
     height: int = 1080
     concurrent: int = 2
     pause_seconds: int = 0
