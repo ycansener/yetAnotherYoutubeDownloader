@@ -1,3 +1,7 @@
+![YAYD desktop app showing a download queue with progress, quality settings and completed history](docs/images/app-screenshot.png)
+
+*Windows app screenshot with illustrative sample downloads.*
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="src/yayd/resources/assets/logo-dark.png">
   <img src="src/yayd/resources/assets/logo-light.png" width="540" alt="YAYD - Yet Another YouTube Downloader">
