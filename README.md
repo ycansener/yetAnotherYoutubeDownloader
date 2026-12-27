@@ -24,10 +24,31 @@ packaged for Windows, macOS and Linux.
 - Video URLs and automatic playlist expansion with checkboxes and per-video quality.
 - Per-item quality/destination settings and global defaults; local and network folders.
 - Status, progress, speed, ETA, actual quality and creation date, with clickable titles.
-- Concurrent downloads, pause/resume/retry/cancel, filtering and saved queue recovery.
+- SQLite-backed persistent queue, settings and download history; completed items
+  stay listed until explicitly removed.
+- Right-click actions for pause/resume/retry/cancel, removal with optional file
+  deletion, and editing selected items.
+- Configurable concurrency, successful-download cooldown and bot-check-only
+  automatic retries with a separate failover cooldown.
+- Desktop status-change notifications with click-to-restore behavior.
 - Close-to-tray background operation, tray restore and confirmed shutdown.
 - First-use risk acknowledgment before the queue starts, and an **About & legal**
   viewer containing bundled legal documents and dependency notices offline.
+
+## User guide
+
+- [Getting started on Windows](#try-it-on-windows)
+- [Main controls](#main-controls)
+- [Queue and download statuses](#queue-and-download-statuses)
+- [Right-click actions](#right-click-actions)
+- [Settings and their purposes](#settings-and-their-purposes)
+- [Desktop notifications](#desktop-notifications)
+- [System tray and shutdown](#system-tray-and-shutdown)
+- [Queue persistence and recovery](#queue-persistence-and-recovery)
+- [Quality options](#quality-options)
+- [Destinations and cooldown behavior](#destinations-and-queue-behavior)
+- [POC boundaries](#poc-boundaries)
+- [License and legal notices](#license-legal-notices-and-community)
 
 ## Downloads
 
@@ -98,8 +119,107 @@ No codec, patent or royalty clearance is implied by bundling it.
    **Application > Shutdown** provides the same action if your desktop has no tray;
    on such desktops, **X** keeps the window open rather than hiding an inaccessible app.
 
-The queue displays title, status, completion percentage, speed, ETA, configured
-and actual quality, creation time, and destination. Filter by title or status.
+## Main controls
+
+| Control | Purpose |
+| --- | --- |
+| **Add Link** | Green link-icon button. Inspect a YouTube video or expand a playlist, choose videos, quality and destination, then add them to the queue. |
+| **Open Folder** | Folder-icon button. Open the selected item's destination in your OS's file manager; disabled without a selection. |
+| **Settings** | Gear-icon button. Configure saved global defaults, concurrency and cooldowns. |
+| **About & legal** | Header button. Read the disclaimer, responsible-use terms, privacy notice, license and dependency notices offline. |
+
+Playlist inspection produces a selectable list before anything is queued.
+Uncheck unwanted videos, adjust individual quality caps, or use **Apply quality
+to selected** for a batch change. Entries already identified as unavailable
+cannot be selected. Flat playlist metadata does not reveal every restriction:
+some errors are discovered only when a download starts.
+
+## Queue and download statuses
+
+The table shows **Video title**, **Status**, **Progress**, **Speed**, **ETA**,
+**Max. quality**, **Actual quality**, **Created at** and **Download destination**.
+Click a title to open the original YouTube link in your default browser.
+Filter by title, status, or both; filtering only changes the visible rows, not
+the saved queue or which downloads run.
+
+Select an item to see its URL, destination, output filename, error details and,
+when applicable, scheduled retry date below the table. The status bar summarizes
+item counts, active transfers, completions, failures, scheduled retries and
+combined download speed. Unknown speed/ETA values display `-`.
+
+| Status | Meaning |
+| --- | --- |
+| **Queued** | Waiting for a concurrency slot and any queue-wide cooldown to finish. |
+| **Preparing** | Validating the destination and obtaining download metadata/formats. |
+| **Downloading** | Transferring the selected media streams. |
+| **Merging** | Combining separate video/audio streams into the final file. |
+| **Completed** | Download finished successfully; progress is 100%. The entry stays in history. |
+| **Retry scheduled** | Recognized YouTube bot-check failure; automatic retry is waiting. ETA shows its countdown or `Waiting`. |
+| **Paused** | Stopped or recovered after an interrupted active download; resume manually. |
+| **Cancelled** | Cancelled explicitly or by confirmed shutdown; resume manually if wanted. |
+| **Failed** | An error requiring attention and manual retry; see the item's details. Recognized bot-check errors instead become **Retry scheduled**. |
+
+Progress accounts for the selected streams and only reaches 100% after
+successful completion, including any required merge. See [Quality options](#quality-options)
+for how quality, containers and multi-stream ETA are calculated.
+
+## Right-click actions
+
+Item-management actions live in the table's context menu, not the toolbar.
+Right-clicking a selected row preserves the current multi-row selection;
+right-clicking an unselected row targets that row. Unavailable actions are
+disabled, and an empty area does not open an item menu.
+
+| Action | Purpose and availability |
+| --- | --- |
+| **Resume / Retry** | Put stopped **Paused**, **Failed**, **Cancelled** or **Retry scheduled** items back into **Queued**. Partial files are reused when possible. Queue-wide cooldowns and concurrency still apply. |
+| **Pause** | Stop active work cooperatively, or pause **Queued** / **Retry scheduled** items. Stops an item's scheduled automatic retry without deleting its record or files. |
+| **Cancel** | Stop active work or cancel upcoming/scheduled work. Retains the record and media/partial files; it is not a remove operation. |
+| **Remove** | Confirm removal of inactive entries from SQLite and the list. Completed entries can be removed here. Files are kept unless **Also permanently delete downloaded files** is checked. |
+| **Item settings** | Edit quality and destination for the selected **Paused**, **Failed** or **Cancelled** items. All selected items must be eligible; completed items cannot be edited. |
+
+For multi-selection, resume/pause/cancel/remove act on eligible items and skip
+inapplicable ones. Active workers must finish stopping before their items can
+be resumed, removed or edited. Pause a queued, active or retry-scheduled item
+before opening **Item settings**. Saving item settings resets its displayed
+progress and actual quality; it does not start the item automatically.
+
+The **Remove** dialog offers **OK / Cancel**, with permanent file deletion
+unchecked by default. Opt-in deletion targets the recorded media and matching
+item-specific partial/intermediate files in the current destination, not
+directories or unrelated files. Deletion errors retain affected entries so
+you can retry. See [Destinations and queue behavior](#destinations-and-queue-behavior)
+for shared-file protection, partial deletion and database-failure limitations.
+
+## Settings and their purposes
+
+Open the toolbar's **Settings** button, adjust values and click **Save**.
+**Cancel** discards changes. All five settings are saved in SQLite.
+
+| Setting | Initial default / allowed values | Purpose and scope |
+| --- | --- | --- |
+| **Default download folder** | Your OS's Downloads location, with a home-directory Downloads fallback | Use **Browse...** to choose a writable local or network destination. Sets the destination for new items only; existing items keep their own folders. |
+| **Maximum quality** | **1080p Full HD**; **Best available** or a supported resolution cap | Sets the default maximum video height for new items, not an upscale or guaranteed resolution. Existing items keep their own quality caps. |
+| **Concurrent downloads** | **2**; **1-8** | Limits simultaneous download workers across the queue. Reducing the value does not interrupt workers already running. Use **1** for sequential downloads and a pause between every successful download. |
+| **Pause after download** | **0** (disabled); **0-3600 seconds** | Successful-download cooldown. After a completion, delays new queue starts; running downloads continue. Another completion restarts the wait. Failures do not trigger it. |
+| **Failover Cooldown** | **300 seconds / 5 minutes**; **30-86400 seconds** | Bot-check retry delay, independent of the successful-download cooldown. Recognized bot-check failures schedule retries and hold new queue starts. Other errors are not automatically retried. |
+
+**Failover Cooldown** appears directly below **Pause after download**.
+Concurrency and both cooldowns are queue-wide controls, not per-item options.
+Changes apply to scheduling immediately after saving; lowering concurrency only
+affects future starts. Changing failover cooldown recalculates pending retry
+deadlines from the latest recorded bot-check failure.
+
+Use **Item settings** from the right-click menu to change existing items'
+destinations and quality caps. Its concurrency/cooldown controls are hidden.
+Changing those item settings does not change the global defaults or move files
+already downloaded to the old destination.
+
+See [Destinations and queue behavior](#destinations-and-queue-behavior) for
+successful-download timing, retry prioritization and stopping automatic retries.
+
+## Desktop notifications
+
 Desktop notifications announce new queued items and download status changes,
 including completion, failure, pause/cancellation and scheduled retries, even
 when the window is hidden in the tray. Click a notification to restore the window.
@@ -107,6 +227,38 @@ Progress/countdown updates and restored history do not generate repeated alerts;
 shutdown cancellation does not generate a notification for every item.
 Delivery depends on desktop support, notification permissions and Do Not Disturb
 settings. Notifications show video titles and statuses, not URLs, paths or raw errors.
+
+Failed downloads use an error notification directing you to their in-app details.
+Scheduled retries use a warning notification including the retry date/time;
+other status changes use informational notifications. Alerts are generated
+even for items hidden by the table's filters.
+
+Notifications are enabled automatically when the desktop supports them.
+There is currently no app-specific notification toggle: use your OS's
+notification settings to mute/control delivery. Your OS can show alerts on the
+lock screen or retain them in notification history; see the [Privacy notice](PRIVACY.md).
+The separate close-to-tray notification explains that closing **X** does not
+stop the app. Confirmed shutdown suppresses per-item cancellation alerts.
+
+## System tray and shutdown
+
+Clicking **X**, or choosing **Close** from the taskbar, hides the window and
+removes it from the taskbar without stopping the app or its downloads.
+Double-click the tray icon, choose **Restore** from its right-click menu, or
+click a desktop notification to bring the window back.
+
+Use the tray's **Shutdown** command or **Application > Shutdown** to exit.
+The **OK / Cancel** confirmation warns that ongoing and upcoming downloads
+will be cancelled, not that history will be deleted. **Cancel** leaves the
+queue running; **OK** cancels active, queued and retry-scheduled work, waits
+for workers to stop safely, and preserves the list, settings and media files.
+Completed downloads remain listed, and cancelled items can be resumed later.
+
+If the desktop has no usable tray, **X** keeps the window accessible instead
+of hiding it. **Application > Shutdown** remains available in that case.
+
+## Queue persistence and recovery
+
 Queue items, progress and defaults are committed transactionally to `state.sqlite3`
 in Qt's per-user application-data directory
 (`%APPDATA%\YAYD\YetAnotherYoutubeDownloader` on Windows). SQLite is included;
@@ -115,12 +267,34 @@ restarts and shutdowns until you select **Remove**. Interrupted active downloads
 return as paused after restart; downloads cancelled by **Shutdown** remain
 cancelled and can be resumed manually.
 
+The database retains video titles/URLs, item identifiers, per-item quality and
+destination, creation dates, status, progress, speed/ETA snapshots, output filename, actual quality,
+error details and bot-check/retry timestamps. Normal saves do not remove entries
+simply because they are absent from a particular update: only explicit **Remove**
+deletes selected records.
+
+Closing **X** or the taskbar's **Close** keeps downloads running in the tray.
+Confirmed **Shutdown** cancels active, queued and retry-scheduled items but
+preserves the list and settings. Completed history is not cleared on shutdown
+or startup. After an abrupt interruption, active items recover as **Paused**;
+saved scheduled retries retain their deadlines. The successful-download cooldown
+is session-local and resets on restart, unlike persisted bot-retry deadlines.
+Stale speed and ETA values are cleared on reload; saved progress is preserved.
+
+SQLite may also create `state.sqlite3-wal` and `state.sqlite3-shm` sidecars.
+Before backing up or moving the database, shut down the application so pending
+writes are committed and no workers are using the profile. Avoid running
+multiple app versions against the same profile at once.
+
 Existing `state.json` data is imported automatically once, with the original
 file preserved as a backup. Subsequent starts use SQLite exclusively, so removed
 items are not reimported. Invalid saved data is reported, never silently replaced.
 Older SQLite databases are upgraded transactionally without clearing history.
 Older application builds cannot open the upgraded database; use the updated app
 and shut down other instances before upgrading.
+Storage errors are reported and can block new download starts; fix database
+access, disk-space or permissions problems before continuing. Invalid/corrupt
+state is never silently replaced with an empty queue.
 
 ## Quality options
 
@@ -187,14 +361,17 @@ streams are needed; unknown estimates display `-`.
 - Cancelling an item never deletes downloaded or partial files. **Remove** keeps
   files by default, but can permanently delete the recorded media file and
   item-specific media/partial files in the current destination. It never deletes
-  directories or unrelated files. Active items are skipped. If file deletion
+  directories or unrelated files. Files shared with unselected downloads and
+  ambiguous item identifiers are protected from automatic deletion.
+  Active items are skipped. If file deletion
   fails, the affected entry remains so you can retry; some files may already have
   been deleted. File deletion and database removal cannot be one atomic operation:
   a database failure can leave an entry whose files have already been deleted.
   Changing destination/quality leaves any old partial files in their old location.
   A completed file at the same output path is reused, not overwritten.
-- An inaccessible share, missing format or YouTube error appears as **Failed**
-  with details below the table. Use **Resume / Retry** after fixing the cause.
+- An inaccessible share, missing format or other non-bot-check YouTube error
+  appears as **Failed** with details below the table. Use **Resume / Retry**
+  after fixing the cause.
 
 ## Development
 
